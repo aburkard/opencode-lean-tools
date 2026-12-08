@@ -12,6 +12,44 @@ A noisy test run, a 60 KB docs page, or a broad `grep` doesn't just cost tokens 
 
 This plugin brings Claude Code's tool-output habits to OpenCode for every model you use. Instead of trimming old messages after the fact (which busts prompt caches and forks `claude-agent` sessions), it shapes oversized outputs before they enter history: small results pass through untouched, large ones are saved to disk with a tight preview, and an `inspect_output` tool lets the agent pull exact lines, regex matches, or JSON fields on demand.
 
+## Example
+
+```diff
+@@ shell: pytest (42 KB, 420 tests) -> 3.9 KB in context (-91%) @@
+- ============================= test session starts ==============================
+- tests/test_suite_01.py::test_case_001 PASSED [  0%]
+- tests/test_suite_02.py::test_case_002 PASSED [  0%]
+- ... 416 more PASSED lines pasted straight into context (~10,500 tokens re-read every turn) ...
+- FAILED tests/test_sync.py::test_cursor_resume - KeyError: 'cursor_epoch_914'
+- ========================= 2 failed, 418 passed in 14.82s =======================
++ ============================= test session starts ==============================
++ collected 420 items
++ ... [396 lines omitted (L12–L407) of 428 total lines, 42.0 KB] ...
++ Error/failure lines in omitted section:
++   L188: FAILED tests/test_sync.py::test_cursor_resume
++   L189: Traceback (most recent call last):
++   L190: File "apps/core/sync/cursor.py", line 314, in advance_cursor
++   L191: KeyError: 'cursor_epoch_914'
++   L299: FAILED tests/test_webhooks.py::test_dedup_window - ValueError: duplicate event_id ev_7781
++ ========================= 2 failed, 418 passed in 14.82s =======================
++ Exit code: 1
++ [Full shell output saved to ~/.local/share/opencode/tool-output/lean_shell_a1b2c3.txt]
+
+@@ execute: API response (35 KB JSON, 120 items) -> 0.8 KB in context (-98%) @@
+- {"total":120,"items":[{"idx":0,"name":"service-0","region":"us","notes":"..."}, ... 35 KB raw JSON ...]}
++ [execute JSON output condensed: 35.2 KB -> saved to .../lean_execute_d4e5f6.json]
++ Shape:
++ {
++   "total": 120,
++   "items": Array(120) [
++     { "idx": 0, "name": "service-0", "region": "us", "secretCode": "STD-1000", "notes": string(220c) },
++     ... (119 more)
++   ]
++ }
++ -> When the agent needs item #73: inspect_output(path, jsonPath="items[73].{secretCode,region}")
++    { "secretCode": "ORBIT-9482", "region": "eu" }   # 50 bytes
+```
+
 ## What it does
 
 - **`webfetch`:** Pages up to 8 KB return as-is. Larger pages are saved to disk and answered directly by a fast, cheap model from your connected providers (Flash-Lite, GPT Luna, Haiku, etc.).
