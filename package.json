@@ -1,0 +1,44 @@
+{
+  "name": "opencode-lean-tools",
+  "version": "0.1.0",
+  "description": "Cache-safe, execution-time tool output compaction and progressive disclosure for OpenCode V2 (shell, execute, websearch, webfetch, adaptive grep, and inspect_output).",
+  "type": "module",
+  "license": "MIT",
+  "author": "Andrew Burkard",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aburkard/opencode-lean-tools.git"
+  },
+  "homepage": "https://github.com/aburkard/opencode-lean-tools#readme",
+  "bugs": {
+    "url": "https://github.com/aburkard/opencode-lean-tools/issues"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "ai-agents",
+    "coding-agent",
+    "context-optimization",
+    "prompt-caching",
+    "token-savings"
+  ],
+  "engines": {
+    "node": ">=22.6.0"
+  },
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src/index.ts",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "test": "node --test src/index.test.ts",
+    "typecheck": "tsc --noEmit",
+    "eval:replay": "node eval/replay.ts",
+    "eval:live": "node eval/live.ts"
+  }
+}
