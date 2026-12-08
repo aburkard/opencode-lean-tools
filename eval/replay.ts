@@ -19,6 +19,7 @@ import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
 import {
   buildSmartSpillPreview,
+  collapseRepeatedLogLines,
   compactWebSearchOutput,
   formatGrepOutput,
   parseGrepMatches,
@@ -174,7 +175,14 @@ function main() {
     let outText = rawText;
     let triggered = false;
     try {
-      const clean = stripTerminalNoise(rawText);
+      let clean = stripTerminalNoise(rawText);
+      if (name === "shell") {
+        const trimmed = clean.trim();
+        const looksJson = trimmed.startsWith("{") || trimmed.startsWith("[");
+        if (!looksJson) {
+          clean = collapseRepeatedLogLines(clean);
+        }
+      }
       const cleanB = utf8Bytes(clean);
       if (name === "websearch") {
         if (cleanB > opts.websearchMaxBytes) {

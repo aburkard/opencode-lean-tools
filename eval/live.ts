@@ -385,6 +385,97 @@ function buildScenarios(): Scenario[] {
         };
       },
     },
+    {
+      id: "execute-batched-json-filter",
+      category: "progressive-disclosure",
+      description:
+        "Batched Code Mode JSON returning multiple keys + 90 services (~42KB); asks for degraded services + owner leads (tests aliased jsonPath, wildcards, filters, and identifier array previews)",
+      setupFixture(_dir) {},
+      turns: [
+        'Use the `execute` tool to run this exact code and return its result verbatim:\n`const services = Array.from({length: 90}, (_, i) => ({ id: "svc-" + i, name: i === 61 ? "billing-ledger" : i === 77 ? "webhook-relay" : "worker-" + i, status: (i === 61 || i === 77) ? "degraded" : "healthy", region: i % 2 ? "eu" : "us", details: "d".repeat(260) })); const owners = { billing: { team: "finops", lead: "maya" }, webhooks: { team: "ingest", lead: "devon" } }; return { services, owners };`\nThen list the exact `id` and `name` of every `degraded` service and the `lead` for each key in `owners`.',
+      ],
+      verify(answers) {
+        const all = answers.join("\n").toLowerCase();
+        const ok =
+          all.includes("svc-61") &&
+          all.includes("billing-ledger") &&
+          all.includes("svc-77") &&
+          all.includes("webhook-relay") &&
+          all.includes("maya") &&
+          all.includes("devon");
+        return {
+          pass: ok,
+          detail: ok
+            ? "found svc-61/billing-ledger + svc-77/webhook-relay + maya + devon"
+            : `missing expected tokens in: ${all.slice(0, 240)}`,
+        };
+      },
+    },
+    {
+      id: "shell-ndjson-logs",
+      category: "spill-win",
+      description:
+        "48KB NDJSON structured log stream with 2 error records buried in the middle (tests NDJSON schema + middle error-record extraction with 0 follow-ups)",
+      setupFixture(dir) {
+        const lines: string[] = [];
+        for (let i = 1; i <= 300; i += 1) {
+          if (i === 134) {
+            lines.push(
+              JSON.stringify({
+                ts: "2026-12-08T14:02:11Z",
+                level: "error",
+                service: "sync-worker",
+                code: "ERR_CURSOR_SKEW_881",
+                msg: "watermark drifted behind checkpoint epoch 42",
+              }),
+            );
+          } else if (i === 219) {
+            lines.push(
+              JSON.stringify({
+                ts: "2026-12-08T14:03:49Z",
+                level: "error",
+                service: "index-worker",
+                code: "ERR_EMBED_QUOTA_503",
+                msg: "upstream vector batch rejected on shard eu-1",
+              }),
+            );
+          } else {
+            lines.push(
+              JSON.stringify({
+                ts: `2026-12-08T14:00:${String(i % 60).padStart(2, "0")}Z`,
+                level: "info",
+                service: "sync-worker",
+                req: i,
+                payload: "p".repeat(80),
+              }),
+            );
+          }
+        }
+        writeFileSync(join(dir, "events.jsonl"), lines.join("\n") + "\n");
+        writeFileSync(
+          join(dir, "tail_events.sh"),
+          `#!/bin/sh\ncat "${join(dir, "events.jsonl")}"\n`,
+          { mode: 0o755 },
+        );
+      },
+      turns: [
+        "Run `./tail_events.sh` via shell and report the exact `code` and `service` of every `error` record in the log.",
+      ],
+      verify(answers) {
+        const all = answers.join("\n");
+        const ok =
+          all.includes("ERR_CURSOR_SKEW_881") &&
+          all.includes("sync-worker") &&
+          all.includes("ERR_EMBED_QUOTA_503") &&
+          all.includes("index-worker");
+        return {
+          pass: ok,
+          detail: ok
+            ? "found both NDJSON error codes and services"
+            : `missing expected error tokens in: ${all.slice(0, 240)}`,
+        };
+      },
+    },
   ];
 }
 

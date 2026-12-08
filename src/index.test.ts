@@ -11,8 +11,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import leanToolsPlugin, {
+  buildJsonArrayIndexPreview,
   buildJsonShapeSummary,
   buildSmartSpillPreview,
+  collapseRepeatedLogLines,
   compactWebSearchOutput,
   extractExistingSpillPath,
   formatGrepOutput,
@@ -80,6 +82,146 @@ describe("lean-tools pure formatters", () => {
     assert.deepEqual(queryJsonPath(data, "items[-1].title"), "Delta");
     assert.deepEqual(queryJsonPath(data, "items[].id"), [1, 2, 3, 4]);
     assert.equal(typeof queryJsonPath(data, "keys"), "string");
+  });
+
+  it("supports aliased multi-path projections, nested braces, object wildcards, and array filters in jsonPath", () => {
+    const batched = {
+      total: 4,
+      projM: { value: { projects: [{ id: "P-1", name: "Teams Bot" }] } },
+      projT: { value: { projects: [{ id: "P-2", name: "Teams Sync" }] } },
+      items: [
+        { id: 1, name: "svc-alpha", region: "us", active: true, score: 10 },
+        { id: 2, name: "svc-teams", region: "eu", active: false, score: 85 },
+        { id: 3, name: "svc-gamma", region: "eu", active: true, score: 42 },
+        { id: 4, name: "svc-delta", region: "us", active: true, score: 90 },
+      ],
+      answers: {
+        q1: { value: { answer: "Yes" } },
+        q2: { value: { answer: "No" } },
+      },
+    };
+
+    // Aliased multi-path object construction (real Code Mode Promise.all shape)
+    assert.deepEqual(
+      queryJsonPath(
+        batched,
+        "{projM: projM.value.projects[].{id, name}, projT: projT.value.projects[].{id, name}, total}",
+      ),
+      {
+        projM: [{ id: "P-1", name: "Teams Bot" }],
+        projT: [{ id: "P-2", name: "Teams Sync" }],
+        total: 4,
+      },
+    );
+
+    // Object wildcard mapping across keys
+    assert.deepEqual(queryJsonPath(batched, "answers.*.value.answer"), {
+      q1: "Yes",
+      q2: "No",
+    });
+
+    // Array filter predicates: ==, !=, ~=, >, truthy/negated, JSONPath @. syntax
+    assert.deepEqual(
+      queryJsonPath(batched, 'items[?region=="eu"].{id,name}'),
+      [
+        { id: 2, name: "svc-teams" },
+        { id: 3, name: "svc-gamma" },
+      ],
+    );
+    assert.deepEqual(
+      queryJsonPath(batched, 'items[?(@.name~="TEAMS")].id'),
+      [2],
+    );
+    assert.deepEqual(
+      queryJsonPath(batched, "items[?score>=80].id"),
+      [2, 4],
+    );
+    assert.deepEqual(
+      queryJsonPath(batched, "items[?!active].name"),
+      ["svc-teams"],
+    );
+
+    // Malformed projections throw instead of silently returning {}
+    assert.throws(() => queryJsonPath(batched, "{}"), /Empty projection/);
+    assert.throws(() => queryJsonPath(batched, "{a: }"), /Invalid aliased/);
+  });
+
+  it("includes identifier-aware array index previews when spilling large JSON object arrays", () => {
+    const searchPayload = {
+      items: Array.from({ length: 30 }, (_, i) => ({
+        path: `tools.browser.action_${i}`,
+        description: "Detailed tool description ".repeat(10),
+        signature: "tools.browser.action(args: any): Promise<void> ".repeat(12),
+      })),
+      remaining: 14,
+    };
+    const idx = buildJsonArrayIndexPreview(searchPayload);
+    assert.ok(idx);
+    assert.equal(idx.label, "items");
+    assert.equal(idx.total, 30);
+    assert.ok(idx.text.includes("[0] tools.browser.action_0"));
+    assert.ok(idx.text.includes("[24] tools.browser.action_24"));
+    assert.ok(idx.text.includes("+5 more"));
+
+    const preview = buildSmartSpillPreview(JSON.stringify(searchPayload), {
+      tool: "execute",
+      spillPath: "/tmp/tool-output/lean_execute_abc.json",
+      headBytes: 1_200,
+      tailBytes: 2_000,
+      errorBytes: 0,
+    });
+    assert.ok(preview.includes("Items (items, 30 total):"));
+    assert.ok(preview.includes("[10] tools.browser.action_10"));
+    assert.ok(preview.length < JSON.stringify(searchPayload).length / 4);
+  });
+
+  it("summarizes NDJSON/JSONL logs with schema and middle error records", () => {
+    const lines = Array.from({ length: 80 }, (_, i) =>
+      JSON.stringify({
+        ts: `2026-12-08T00:00:${String(i).padStart(2, "0")}Z`,
+        level: i === 42 ? "error" : "info",
+        service: "ingest",
+        msg: i === 42 ? "cursor reset failed on shard 7" : `processed batch ${i} ${"x".repeat(80)}`,
+      }),
+    );
+    const preview = buildSmartSpillPreview(lines.join("\n"), {
+      tool: "shell",
+      spillPath: "/tmp/tool-output/lean_shell_nd.jsonl",
+      headBytes: 1_000,
+      tailBytes: 1_000,
+      errorBytes: 600,
+    });
+    assert.ok(preview.includes("NDJSON output condensed"));
+    assert.ok(preview.includes("80 JSON records"));
+    assert.ok(preview.includes("L43:"));
+    assert.ok(preview.includes("cursor reset failed on shard 7"));
+  });
+
+  it("collapses long consecutive runs of identical noisy shell lines while preserving counts", () => {
+    const raw = [
+      "start",
+      ...Array(10).fill("npm warn deprecated pkg@1.0.0: use v2 instead"),
+      "done",
+    ].join("\n");
+    const collapsed = collapseRepeatedLogLines(raw);
+    assert.ok(collapsed.includes("npm warn deprecated pkg@1.0.0: use v2 instead"));
+    assert.ok(collapsed.includes("exact line repeated 9 more times"));
+    // Short runs (<6) or short structural tokens stay untouched
+    const shortRun = ["a".repeat(20), "a".repeat(20), "a".repeat(20)].join("\n");
+    assert.equal(collapseRepeatedLogLines(shortRun), shortRun);
+  });
+
+  it("finds multiple non-overlapping hits on a minified single-line file and reports slice byte-cap hints", () => {
+    const minified = `${"a".repeat(1200)}NEEDLE_ONE${"b".repeat(1500)}NEEDLE_TWO${"c".repeat(1200)}`;
+    const res = searchSpillContent(minified, { pattern: "NEEDLE_(?:ONE|TWO)" });
+    assert.ok(res.includes("NEEDLE_ONE"));
+    assert.ok(res.includes("NEEDLE_TWO"));
+    assert.ok(res.includes("@char "));
+
+    const bigLines = Array.from({ length: 120 }, (_, i) => `row ${i + 1}: ${"z".repeat(180)}`).join("\n");
+    const sliced = sliceSpillContent(bigLines, { offset: 1, limit: 100, maxBytes: 2_000 });
+    assert.ok(sliced.includes("stopped at"));
+    assert.ok(sliced.includes("use pattern/question"));
   });
 
   it("builds head + middle error highlights + tail spill previews for text logs", () => {
@@ -327,7 +469,7 @@ describe("lean-tools pure formatters", () => {
       tailBytes: 500,
       errorBytes: 500,
     });
-    assert.ok(diffPreview.includes("Files in omitted diff:"));
+    assert.ok(diffPreview.includes("files in omitted diff:"));
     assert.ok(diffPreview.includes("src/mod_4.ts (1 hunk)"));
   });
 
@@ -568,17 +710,150 @@ describe("lean-tools plugin integration", () => {
     assert.ok(wfJsonRes.content[0].text.includes("JSON output condensed"));
     assert.ok(wfJsonRes.content[0].text.includes("Array(80)"));
 
-    // 5. Verify telemetry recorded both shapes and follow-up
+    // 5. Verify telemetry recorded both shapes, extractorModel, and follow-up
     const logLines: Array<Record<string, unknown>> = readFileSync(logPath, "utf8")
       .trim()
       .split("\n")
       .map((l: string) => JSON.parse(l) as Record<string, unknown>);
     assert.ok(logLines.some((e) => e.event === "shape" && e.tool === "grep"));
-    assert.ok(logLines.some((e) => e.event === "shape" && e.tool === "webfetch"));
+    assert.ok(
+      logLines.some(
+        (e) =>
+          e.event === "shape" &&
+          e.tool === "webfetch" &&
+          e.extractorModel === "google/gemini-3.5-flash-lite",
+      ),
+    );
     assert.ok(logLines.some((e) => e.event === "shape" && e.tool === "shell"));
     assert.ok(
       logLines.some((e) => e.event === "followup" && e.source === "inspect_output"),
     );
+
+    if (cleanup) await cleanup();
+  });
+
+  it("caches webfetch pages across repeat questions and guards oversized MCP/custom tools while skipping read", async () => {
+    const dir = makeTempDir();
+    const spillDir = join(dir, "spill");
+    const logPath = join(dir, "lean.jsonl");
+
+    const tools = new Map<string, any>();
+    const hooks: Record<string, Array<(e: any) => any>> = {
+      "execute.before": [],
+      "execute.after": [],
+    };
+    let fetchCount = 0;
+    tools.set("webfetch", {
+      id: "webfetch",
+      name: "webfetch",
+      description: "Fetch URL.",
+      options: { codemode: false },
+      input: {},
+      execute: async () => {
+        fetchCount += 1;
+        return {
+          output: {
+            output: Array.from(
+              { length: 200 },
+              (_, i) => `Section ${i}: rate_limit=42, timeout_ms=15000, details=${"x".repeat(40)}`,
+            ).join("\n"),
+          },
+          content: "",
+          metadata: { status: 200 },
+        };
+      },
+    });
+
+    const mockCtx: any = {
+      location: { directory: dir },
+      options: {
+        spillDir,
+        logPath,
+        webfetchCacheTtlMs: 60_000,
+        otherToolsMaxBytes: 1_500,
+        extractorModel: "google/gemini-3.5-flash-lite",
+      },
+      tool: {
+        transform: async (cb: any) => {
+          cb({
+            list: () => [...tools.values()],
+            get: (id: string) => tools.get(id),
+            add: (t: any) => tools.set(t.name, { ...t, id: t.name }),
+            update: (id: string, fn: any) => {
+              const t = tools.get(id);
+              if (t) fn(t);
+            },
+          });
+          return { dispose: async () => {} };
+        },
+        hook: async (name: string, cb: any) => {
+          hooks[name].push(cb);
+          return { dispose: async () => {} };
+        },
+      },
+      experimental: {
+        generate: {
+          text: async ({ prompt }: any) => ({
+            data: {
+              text: prompt.includes("Question to answer: What is timeout_ms?")
+                ? "timeout_ms is 15000."
+                : "rate_limit is 42.",
+            },
+          }),
+        },
+      },
+    };
+
+    const cleanup = await leanToolsPlugin.setup(mockCtx);
+
+    // 1. Two different questions on the same URL hit the 15-min webfetch cache (only 1 network fetch!)
+    const first = await tools
+      .get("webfetch")
+      .execute({ url: "https://docs.example.test/api", question: "What is rate_limit?" }, { sessionID: "s1" });
+    const second = await tools
+      .get("webfetch")
+      .execute({ url: "https://docs.example.test/api", question: "What is timeout_ms?" }, { sessionID: "s1" });
+    assert.equal(fetchCount, 1);
+    assert.ok(first.content[0].text.includes("rate_limit is 42."));
+    assert.ok(second.content[0].text.includes("timeout_ms is 15000."));
+    assert.equal(second.metadata.leanCacheHit, true);
+    assert.equal(first.metadata.spillPath, second.metadata.spillPath);
+
+    // 2. Oversized direct MCP tool result gets spilled with JSON shape + identifier index
+    const bigMcpJson = JSON.stringify({
+      issues: Array.from({ length: 40 }, (_, i) => ({
+        id: `ENG-${1000 + i}`,
+        title: `Issue number ${i} with extra details`,
+        status: i % 2 === 0 ? "open" : "done",
+        body: "b".repeat(120),
+      })),
+    });
+    const mcpEvent: any = {
+      tool: "mcp__linear__list_issues",
+      codemode: false,
+      sessionID: "s1",
+      status: "completed",
+      input: {},
+      result: { content: [{ type: "text", text: bigMcpJson }], metadata: {} },
+    };
+    for (const h of hooks["execute.after"]) await h(mcpEvent);
+    const mcpOut = mcpEvent.result.content[0].text;
+    assert.ok(mcpOut.includes("JSON output condensed"));
+    assert.ok(mcpOut.includes("[0] ENG-1000: Issue number 0"));
+    assert.ok(mcpEvent.result.metadata.spillPath);
+
+    // 3. Protected built-in `read` is NEVER spilled by otherToolsMaxBytes
+    const bigReadText = "const x = 1;\n".repeat(400);
+    const readEvent: any = {
+      tool: "read",
+      codemode: false,
+      sessionID: "s1",
+      status: "completed",
+      input: { path: "src/app.ts" },
+      result: { content: [{ type: "text", text: bigReadText }], metadata: {} },
+    };
+    for (const h of hooks["execute.after"]) await h(readEvent);
+    assert.equal(readEvent.result.content[0].text, bigReadText);
 
     if (cleanup) await cleanup();
   });

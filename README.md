@@ -26,54 +26,54 @@ Unlike plugins that rewrite old messages after the fact (which breaks prompt cac
 
 ## What changes per tool
 
-- **`webfetch`:** Pages up to 8 KB return as-is. Larger pages save to disk, and a fast model from your connected providers (Flash-Lite, GPT Luna, Haiku, etc.) answers the agent's `question` directly.
-- **`shell` and `execute`:** Outputs up to 12 KB pass through untouched. Larger outputs spill to disk with a preview built for the format: head, tail, and middle error lines for logs; an omitted-file list for `git diff`; or keys and array lengths for JSON.
+- **`webfetch`:** Pages up to 8 KB return as-is. Larger pages save to disk, and a fast model from your connected providers (Flash-Lite, GPT Luna, Haiku, etc.) answers the agent's `question` directly. Fetched pages are cached in memory for 15 minutes so follow-up questions skip redundant downloads.
+- **`shell`, `execute`, and MCP tools:** Outputs up to 12 KB (`shell`/`execute`) or 16 KB (direct MCP and custom tools) pass through untouched. Larger outputs spill to disk with a preview built for the format: head, tail, and middle error lines for logs; record count, schema, and error records for NDJSON; an omitted-file list for `git diff`; or keys, array lengths, and a compact item index for JSON.
 - **`grep`:** Narrow searches (up to 20 matches / 4 KB) return matching lines directly. Broad searches collapse to matching files with hit counts and save the full output to disk. Long or minified lines trim around the match.
-- **`websearch`:** Keeps every title, URL, and key excerpt under 6 KB, saving full snippets to disk.
-- **`inspect_output`:** Read-only lookup tool restricted to OpenCode's saved output directory. Supports regex search with context, line ranges, JSON path queries, and quick Q&A over a file.
+- **`websearch`:** Keeps every title, URL, and top-ranked excerpts under 8 KB, saving full snippets to disk.
+- **`inspect_output`:** Read-only lookup tool restricted to OpenCode's saved output directory. Supports regex search with context (including multi-hit windows on minified single lines), line ranges, rich JSON path queries (slices, filters, aliases, wildcards), and quick Q&A over a file.
 - **`read`:** Left alone by default so normal code reading doesn't take extra turns.
 
 ### Example: drilling into a large JSON response
 
-When a Code Mode `execute` call or shell command returns a big JSON payload, the agent sees the structure first and pulls only the record it needs:
+When a Code Mode `execute` call or MCP tool returns a big JSON payload, the agent sees the structure first and pulls only the records it needs in one query:
 
 ```diff
-@@ execute: 35.2 KB JSON (120 items) -> 0.8 KB in context (-98%) @@
-- {"total":120,"items":[{"idx":0,"name":"service-0","region":"us",
--   "notes":"...220 chars..."}, ... 119 more objects (35.2 KB) ...]}
-+ [JSON condensed: 35.2 KB -> .../tool-output/lean_execute_d4e5.json]
-+ {
-+   "total": 120,
-+   "items": Array(120) [
-+     { "idx": 0, "name": "service-0", "region": "us",
-+       "secretCode": "STD-1000", "notes": string(220c) },
-+     ... (119 more)
-+   ]
-+ }
+@@ execute: 30.1 KB JSON (90 services + owners) -> 1.7 KB (-94%) @@
+- {"services":[{"id":"svc-0","name":"worker-0","status":"healthy",
+-   "details":"...260 chars..."}, ... 89 more objects (30.1 KB) ...]}
++ [JSON condensed: 30.1 KB -> .../tool-output/lean_execute_d4e5.json]
++ Shape: { "services": Array(90) [{...}], "owners": { ... } }
++ Items (services, 90 total):
++   [0] svc-0: worker-0 (healthy)
++   [1] svc-1: worker-1 (healthy)
++   ... (+65 more)
 ```
 
 ```js
-// When the agent actually needs item #73:
+// Pull filtered records and owner leads in one follow-up:
 inspect_output({
   path: ".../tool-output/lean_execute_d4e5.json",
-  jsonPath: "items[73].{secretCode,region}"
+  jsonPath:
+    "{degraded: services[?status=='degraded'].{id,name}," +
+    " leads: owners.*.lead}"
 })
-// => { "secretCode": "ORBIT-9482", "region": "eu" }  (50 bytes)
+// => { "degraded": [{ "id": "svc-61", "name": "billing-ledger" }, ...],
+//      "leads": { "billing": "maya", "webhooks": "devon" } }  (205 B)
 ```
 
 ## Benchmarks
 
-Trimming outputs has one tradeoff: if a detail was cut, the model spends an extra step calling `inspect_output`. To test whether that pays off, we ran 8 tasks off vs. on across three models: a small bug fix (regression check), a 42 KB failing test run, a multi-file `git diff`, a buried log ID, broad `grep`, a 38 KB JSON dump, a 70 KB docs page, and web search.
+Trimming outputs has one tradeoff: if a detail was cut, the model may spend an extra step calling `inspect_output`. To test whether that pays off, we ran 10 end-to-end tasks off vs. on across three models: a small bug fix (regression check), a 42 KB failing test run, a multi-file `git diff`, a buried log ID, 50 KB NDJSON logs, broad `grep`, single and batched JSON payloads, a 70 KB docs page, and web search.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/aburkard/opencode-lean-tools/main/assets/benchmarks-dark.svg?v=2" />
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/aburkard/opencode-lean-tools/main/assets/benchmarks-light.svg?v=2" />
-  <img alt="8-task live A/B benchmark across Gemini 4 Neon, GPT-6.2 Sol, and Claude Sonnet 5.5 showing 88 to 92 percent less tool output entering context and 7 to 18 percent cost or token savings" src="https://raw.githubusercontent.com/aburkard/opencode-lean-tools/main/assets/benchmarks-light.svg?v=2" width="100%" />
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/aburkard/opencode-lean-tools/main/assets/benchmarks-dark.svg?v=3" />
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/aburkard/opencode-lean-tools/main/assets/benchmarks-light.svg?v=3" />
+  <img alt="10-task live A/B benchmark across Gemini 4 Neon, GPT-6.2 Sol, and Claude Sonnet 5.5 showing 89 to 94 percent less tool output entering context and 7.6 to 19 percent cost or token savings" src="https://raw.githubusercontent.com/aburkard/opencode-lean-tools/main/assets/benchmarks-light.svg?v=3" width="100%" />
 </picture>
 
 <sub>*`claude-agent` runs on subscription billing, so savings are measured in cached tokens read rather than API dollars.</sub>
 
-Even in short test sessions, keeping large outputs out of context cut total cost by 15–18% while adding only 1–3 steps across all 8 tasks combined. In longer 20–50 turn coding sessions, the savings compound because a 50 KB dump isn't re-read dozens of times.
+Even in short test sessions, keeping large outputs out of context cut total API cost by 15–19% while staying faster or within a couple of steps across all 10 tasks combined. In longer 20–50 turn coding sessions, the savings compound because a 50 KB dump isn't re-read dozens of times.
 
 ## Configuration
 
@@ -110,8 +110,10 @@ By default, compactions and follow-ups log to `~/.local/share/opencode/log/lean-
 | `extractorTimeoutMs` | `15000` | Extractor timeout (ms) before falling back to head/tail preview |
 | `shellMaxBytes` | `12288` | Byte limit before spilling `shell` outputs |
 | `executeMaxBytes` | `12288` | Byte limit before spilling `execute` outputs |
-| `websearchMaxBytes` | `6144` | Byte limit before compacting `websearch` outputs |
+| `otherToolsMaxBytes` | `16384` | Byte limit before spilling direct MCP/custom tool outputs (`0` = off) |
+| `websearchMaxBytes` | `8192` | Byte limit before compacting `websearch` outputs |
 | `webfetchRawMaxBytes` | `8192` | Max page size returned verbatim without summarizing |
+| `webfetchCacheTtlMs` | `900000` | In-memory `webfetch` page cache TTL in ms (15 min; `0` = off) |
 | `grepAutoMaxMatches` | `20` | Max matches returned inline by `grep` before collapsing |
 | `grepAutoMaxBytes` | `4096` | Max bytes returned inline by `grep` before collapsing |
 | `grepMaxLineChars` | `240` | Max preview chars per matched line (centered on match) |

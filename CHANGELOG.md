@@ -2,6 +2,19 @@
 
 All notable changes to `opencode-lean-tools` are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- Recursive `jsonPath` engine in `inspect_output` supporting aliased multi-path projections (`{a: x.y, b: z[].{id,name}}`), object wildcards (`*.value.answer`), and array filter predicates (`items[?status=='degraded']`, `~=`, `!=`, `>=`, negation)
+- Identifier-aware compact item index previews when spilling large JSON object arrays (`buildJsonArrayIndexPreview`)
+- Universal spill guard for oversized direct MCP and custom tool outputs (`otherToolsMaxBytes`, default 16 KB; built-ins like `read`/`edit`/`grep`/`glob`/`skill`/`subagent` remain protected)
+- 15-minute in-memory LRU page cache for `webfetch` (`webfetchCacheTtlMs`, default `900000`) plus `extractorModel` and `cacheHit` telemetry fields
+- NDJSON/JSONL structured log detection with schema + exhaustive error/warn record scanning
+- Consecutive duplicate-line collapsing (`collapseRepeatedLogLines`) for repetitive non-JSON shell noise (6+ identical lines)
+- Exhaustiveness indicators on omitted diff file lists and error extracts so agents avoid redundant verification turns
+- Multi-hit pattern search on minified single-line files (`> 2 KB/line`), richer slice byte-cap hints, expanded Go/Jest/Kubernetes/SQL error patterns, and rank-weighted `websearch` compaction (default 8 KB)
+
 ## [0.1.0] - 2026-12-08
 
 ### Added

@@ -42,9 +42,13 @@ export interface LeanToolsOptions {
   shellMaxBytes?: number;
   executeMaxBytes?: number;
   websearchMaxBytes?: number;
+  /** Byte limit before spilling oversized outputs from MCP/custom tools (0 = disabled, default 16384). */
+  otherToolsMaxBytes?: number;
   webfetchRawMaxBytes?: number;
   webfetchQuestionMinBytes?: number;
   webfetchExtractInputMaxChars?: number;
+  /** In-memory webfetch page cache TTL in ms (0 = disabled, default 900000 / 15 min). */
+  webfetchCacheTtlMs?: number;
   previewHeadBytes?: number;
   previewTailBytes?: number;
   previewErrorBytes?: number;
@@ -70,9 +74,11 @@ interface ResolvedOptions {
   shellMaxBytes: number;
   executeMaxBytes: number;
   websearchMaxBytes: number;
+  otherToolsMaxBytes: number;
   webfetchRawMaxBytes: number;
   webfetchQuestionMinBytes: number;
   webfetchExtractInputMaxChars: number;
+  webfetchCacheTtlMs: number;
   previewHeadBytes: number;
   previewTailBytes: number;
   previewErrorBytes: number;
@@ -245,6 +251,29 @@ const DEFAULT_LOG_PATH = join(
 
 const LEAN_MARKER = Symbol.for("opencode.lean-tools.wrapped");
 const MAX_JSON_PARSE_BYTES = 2 * 1024 * 1024; // 2 MiB guard so execute.after stays < 2ms
+const WEBFETCH_CACHE_MAX_ENTRIES = 32;
+const WEBFETCH_CACHE_MAX_ENTRY_BYTES = 2 * 1024 * 1024;
+
+// Built-in OpenCode tools whose outputs are already governed separately or must never be spilled by the generic MCP/custom guard.
+const PROTECTED_BUILTIN_TOOLS = new Set([
+  "read",
+  "edit",
+  "write",
+  "patch",
+  "apply_patch",
+  "grep",
+  "glob",
+  "webfetch",
+  "inspect_output",
+  "skill",
+  "subagent",
+  "question",
+  "todo",
+  "todowrite",
+  "todoread",
+  "session_title_state",
+  "batch",
+]);
 
 // ANSI CSI, OSC, and 2-byte escape sequences.
 const ANSI_ESCAPE_RE =
@@ -253,11 +282,11 @@ const ANSI_ESCAPE_RE =
 
 // High-signal failure/error lines worth surfacing from skipped middle sections of shell/test logs.
 const ERROR_LINE_RE =
-  /(?:^|\s)(?:FAILED|ERROR|FATAL|CRITICAL|PANIC|FAIL\b|Traceback \(most recent call last\)|AssertionError|TypeError|ValueError|SyntaxError|ReferenceError|KeyError|AttributeError|RuntimeError|ModuleNotFoundError|ImportError|Exception:|error\[E\d+\]|error TS\d+:|✗|×|E\s+assert\b)/;
+  /(?:^|\s)(?:FAILED|ERROR:?|FATAL|CRITICAL|PANIC|panic:|FAIL\b|--- FAIL:|Traceback \(most recent call last\)|AssertionError|TypeError|ValueError|SyntaxError|ReferenceError|KeyError|AttributeError|RuntimeError|ModuleNotFoundError|ImportError|OperationalError|IntegrityError|ProgrammingError|Exception:|error\[E\d+\]|error TS\d+:|:\s*error:|CrashLoopBackOff|OOMKilled|ImagePullBackOff|ErrImagePull|HTTP\/[\d.]+\s+[45]\d\d|✗|×|●\s+|E\s+assert\b)/;
 
 // Anchors whose next 1-2 lines typically carry the file path, line number, or assertion message.
 const ERROR_CONTEXT_ANCHOR_RE =
-  /(?:Traceback \(most recent call last\)|FAILED\s+|error\[E\d+\]|error TS\d+:|AssertionError|Exception:)/;
+  /(?:Traceback \(most recent call last\)|FAILED\s+|--- FAIL:|panic:|●\s+|error\[E\d+\]|error TS\d+:|AssertionError|Exception:)/;
 
 // Matches OpenCode's own spill-file notices (both tool-output/ and shell/) anywhere in the output.
 const EXISTING_SPILL_RE =
@@ -304,10 +333,12 @@ export function resolveOptions(raw?: LeanToolsOptions): ResolvedOptions {
     spillRetentionDays: o.spillRetentionDays ?? 7,
     shellMaxBytes: o.shellMaxBytes ?? 12_288,
     executeMaxBytes: o.executeMaxBytes ?? 12_288,
-    websearchMaxBytes: o.websearchMaxBytes ?? 6_144,
+    websearchMaxBytes: o.websearchMaxBytes ?? 8_192,
+    otherToolsMaxBytes: o.otherToolsMaxBytes ?? 16_384,
     webfetchRawMaxBytes: o.webfetchRawMaxBytes ?? 8_192,
     webfetchQuestionMinBytes: o.webfetchQuestionMinBytes ?? 4_096,
     webfetchExtractInputMaxChars: o.webfetchExtractInputMaxChars ?? 120_000,
+    webfetchCacheTtlMs: o.webfetchCacheTtlMs ?? 15 * 60 * 1000,
     previewHeadBytes: o.previewHeadBytes ?? 1_200,
     previewTailBytes: o.previewTailBytes ?? 2_000,
     previewErrorBytes: o.previewErrorBytes ?? 900,
@@ -448,6 +479,41 @@ export function stripTerminalNoise(text: string): string {
   return clean;
 }
 
+/**
+ * Collapse long consecutive runs (default 6+) of identical noisy shell lines
+ * (e.g. repeated npm/pip warnings or polling ticks) while keeping the exact count.
+ * Never invoked on valid JSON or fetched web documents.
+ */
+export function collapseRepeatedLogLines(text: string, minRun = 6): string {
+  if (!text) return "";
+  const lines = text.split("\n");
+  if (lines.length < minRun) return text;
+  let collapsed = false;
+  const out: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const cur = lines[i];
+    const trimmed = cur.trim();
+    if (trimmed.length >= 12) {
+      let j = i + 1;
+      while (j < lines.length && lines[j].trim() === trimmed) {
+        j += 1;
+      }
+      const runLen = j - i;
+      if (runLen >= minRun) {
+        out.push(cur);
+        out.push(`  [... exact line repeated ${runLen - 1} more times]`);
+        collapsed = true;
+        i = j;
+        continue;
+      }
+    }
+    out.push(cur);
+    i += 1;
+  }
+  return collapsed ? out.join("\n") : text;
+}
+
 export function extractExistingSpillPath(
   text: string,
   result?: ToolResultLike,
@@ -493,9 +559,14 @@ export function writeSpillFile(
   ext = ".txt",
 ): string {
   mkdirSync(spillDir, { recursive: true });
+  const safePrefix =
+    prefix
+      .replace(/[^a-zA-Z0-9_-]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 32) || "tool";
   const stamp = Date.now().toString(36);
   const rand = randomBytes(4).toString("hex");
-  const filename = `lean_${prefix}_${stamp}_${rand}${ext}`;
+  const filename = `lean_${safePrefix}_${stamp}_${rand}${ext}`;
   const fullPath = join(spillDir, filename);
   writeFileSync(fullPath, content, { encoding: "utf8", flag: "wx" });
   return fullPath;
@@ -679,25 +750,41 @@ function tryParseJson(
  * Lightweight zero-dependency JSON path evaluator for `inspect_output`.
  * Supports:
  * - "", "$", "keys", "$keys" -> shape summary
- * - dot navigation: "data.items", ".a.b"
+ * - dot navigation: "data.items", ".a.b", `data["a.b"]`
  * - array indexing: "items[0]", "items[-1]"
  * - array slicing: "items[0..10]", "items[5:15]", "items[-5..]"
- * - wildcard projection: "items[].title", "items[].{id,title,author.name}"
+ * - wildcard mapping: "items[].title", "items[*].id", "*.value.answer"
+ * - array filtering: 'items[?region=="eu"]', 'items[?status!="ok"]', 'items[?name~="teams"]', 'items[?error]'
+ * - object projections & aliases: "items[].{id,title,author.name}", "{total, item: items[0].name, a: x[].{k,v}}"
  */
 export function queryJsonPath(root: unknown, rawExpr: string): unknown {
   const expr = (rawExpr ?? "").trim();
   if (!expr || expr === "$" || expr === "keys" || expr === "$keys") {
     return buildJsonShapeSummary(root, 4, 24);
   }
-  let cleaned = expr.startsWith("$.")
-    ? expr.slice(2)
-    : expr.startsWith("$")
-      ? expr.slice(1)
-      : expr;
-  if (cleaned.startsWith(".")) cleaned = cleaned.slice(1);
-
+  const cleaned = stripLeadingRoot(expr);
   const tokens = tokenizeJsonPath(cleaned);
   return evalJsonTokens(root, tokens, 0);
+}
+
+function stripLeadingRoot(raw: string): string {
+  let s = raw.trim();
+  if (s.startsWith("$.")) s = s.slice(2);
+  else if (s.startsWith("$[") || s.startsWith("${")) s = s.slice(1);
+  if (s.startsWith(".")) s = s.slice(1);
+  return s.trim();
+}
+
+interface PickFieldSpec {
+  alias: string;
+  tokens: PathToken[];
+}
+
+interface FilterSpec {
+  negate: boolean;
+  lhsTokens: PathToken[];
+  op?: "==" | "!=" | ">=" | "<=" | ">" | "<" | "~=";
+  rhs?: unknown;
 }
 
 type PathToken =
@@ -705,41 +792,331 @@ type PathToken =
   | { kind: "index"; index: number }
   | { kind: "slice"; start?: number; end?: number }
   | { kind: "map" }
-  | { kind: "pick"; fields: string[] };
+  | { kind: "filter"; filter: FilterSpec }
+  | { kind: "pick"; fields: PickFieldSpec[] };
+
+function findMatchingClose(
+  str: string,
+  openIdx: number,
+  openCh: string,
+  closeCh: string,
+): number {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = openIdx; i < str.length; i += 1) {
+    const ch = str[i];
+    if (quote) {
+      if (ch === "\\" && i + 1 < str.length) {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === openCh) depth += 1;
+    else if (ch === closeCh) {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function splitTopLevel(str: string, sep: string): string[] {
+  const out: string[] = [];
+  let start = 0;
+  let braceDepth = 0;
+  let bracketDepth = 0;
+  let parenDepth = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < str.length; i += 1) {
+    const ch = str[i];
+    if (quote) {
+      if (ch === "\\" && i + 1 < str.length) {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "{") braceDepth += 1;
+    else if (ch === "}") braceDepth -= 1;
+    else if (ch === "[") bracketDepth += 1;
+    else if (ch === "]") bracketDepth -= 1;
+    else if (ch === "(") parenDepth += 1;
+    else if (ch === ")") parenDepth -= 1;
+    else if (
+      ch === sep &&
+      braceDepth === 0 &&
+      bracketDepth === 0 &&
+      parenDepth === 0
+    ) {
+      out.push(str.slice(start, i));
+      start = i + 1;
+    }
+  }
+  out.push(str.slice(start));
+  return out;
+}
+
+function findTopLevelColon(str: string): number {
+  let braceDepth = 0;
+  let bracketDepth = 0;
+  let parenDepth = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < str.length; i += 1) {
+    const ch = str[i];
+    if (quote) {
+      if (ch === "\\" && i + 1 < str.length) {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "{") braceDepth += 1;
+    else if (ch === "}") braceDepth -= 1;
+    else if (ch === "[") bracketDepth += 1;
+    else if (ch === "]") bracketDepth -= 1;
+    else if (ch === "(") parenDepth += 1;
+    else if (ch === ")") parenDepth -= 1;
+    else if (
+      ch === ":" &&
+      braceDepth === 0 &&
+      bracketDepth === 0 &&
+      parenDepth === 0
+    ) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function unquoteString(raw: string): string {
+  const s = raw.trim();
+  if (
+    s.length >= 2 &&
+    ((s.startsWith('"') && s.endsWith('"')) ||
+      (s.startsWith("'") && s.endsWith("'")))
+  ) {
+    if (s.startsWith('"')) {
+      try {
+        return JSON.parse(s) as string;
+      } catch {
+        return s.slice(1, -1);
+      }
+    }
+    return s.slice(1, -1).replace(/\\'/g, "'").replace(/\\\\/g, "\\");
+  }
+  return s;
+}
+
+function parseFilterLiteral(raw: string): unknown {
+  const s = raw.trim();
+  if (
+    s.length >= 2 &&
+    ((s.startsWith('"') && s.endsWith('"')) ||
+      (s.startsWith("'") && s.endsWith("'")))
+  ) {
+    return unquoteString(s);
+  }
+  if (s === "true") return true;
+  if (s === "false") return false;
+  if (s === "null") return null;
+  if (/^-?\d+(?:\.\d+)?$/.test(s)) return Number(s);
+  return s;
+}
+
+function parseFilterPredicate(raw: string): FilterSpec {
+  let pred = raw.trim();
+  // Strip optional JSONPath parentheses: [?(@.region=="eu")]
+  if (
+    pred.startsWith("(") &&
+    pred.endsWith(")") &&
+    findMatchingClose(pred, 0, "(", ")") === pred.length - 1
+  ) {
+    pred = pred.slice(1, -1).trim();
+  }
+  let negate = false;
+  if (pred.startsWith("!")) {
+    negate = true;
+    pred = pred.slice(1).trim();
+  }
+  if (pred.startsWith("@.")) pred = pred.slice(2).trim();
+  else if (pred.startsWith("@")) pred = pred.slice(1).trim();
+  if (!pred) {
+    throw new Error(`Empty filter predicate '[?${raw}]' in jsonPath`);
+  }
+
+  // Locate comparison operator outside quotes.
+  const ops: Array<"==" | "!=" | ">=" | "<=" | "~=" | ">" | "<" | "="> = [
+    "==",
+    "!=",
+    ">=",
+    "<=",
+    "~=",
+    ">",
+    "<",
+    "=",
+  ];
+  let quote: string | null = null;
+  let opIdx = -1;
+  let matchedOp: (typeof ops)[number] | undefined;
+  for (let i = 0; i < pred.length; i += 1) {
+    const ch = pred[i];
+    if (quote) {
+      if (ch === "\\" && i + 1 < pred.length) {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    for (const op of ops) {
+      if (pred.startsWith(op, i)) {
+        opIdx = i;
+        matchedOp = op;
+        break;
+      }
+    }
+    if (opIdx >= 0) break;
+  }
+
+  if (opIdx < 0 || !matchedOp) {
+    return {
+      negate,
+      lhsTokens: tokenizeJsonPath(stripLeadingRoot(pred)),
+    };
+  }
+
+  const lhsRaw = pred.slice(0, opIdx).trim();
+  const rhsRaw = pred.slice(opIdx + matchedOp.length).trim();
+  if (!lhsRaw || !rhsRaw) {
+    throw new Error(`Invalid filter predicate '[?${raw}]' in jsonPath`);
+  }
+  const normalizedOp = matchedOp === "=" ? "==" : matchedOp;
+  return {
+    negate,
+    lhsTokens: tokenizeJsonPath(stripLeadingRoot(lhsRaw)),
+    op: normalizedOp,
+    rhs: parseFilterLiteral(rhsRaw),
+  };
+}
+
+function evalFilterPredicate(item: unknown, filter: FilterSpec): boolean {
+  const lhs =
+    filter.lhsTokens.length > 0
+      ? evalJsonTokens(item, filter.lhsTokens, 0)
+      : item;
+  let matched: boolean;
+  if (!filter.op) {
+    matched = Boolean(lhs);
+  } else if (filter.op === "==") {
+    matched = lhs === filter.rhs;
+  } else if (filter.op === "!=") {
+    matched = lhs !== filter.rhs;
+  } else if (filter.op === "~=") {
+    if (lhs === undefined || lhs === null) {
+      matched = false;
+    } else {
+      const hay = String(lhs);
+      const needle = String(filter.rhs ?? "");
+      matched = hay.toLowerCase().includes(needle.toLowerCase());
+    }
+  } else if (typeof lhs === "number" && typeof filter.rhs === "number") {
+    if (filter.op === ">") matched = lhs > filter.rhs;
+    else if (filter.op === ">=") matched = lhs >= filter.rhs;
+    else if (filter.op === "<") matched = lhs < filter.rhs;
+    else matched = lhs <= filter.rhs;
+  } else if (typeof lhs === "string" && typeof filter.rhs === "string") {
+    if (filter.op === ">") matched = lhs > filter.rhs;
+    else if (filter.op === ">=") matched = lhs >= filter.rhs;
+    else if (filter.op === "<") matched = lhs < filter.rhs;
+    else matched = lhs <= filter.rhs;
+  } else {
+    matched = false;
+  }
+  return filter.negate ? !matched : matched;
+}
 
 function tokenizeJsonPath(expr: string): PathToken[] {
   const tokens: PathToken[] = [];
   let i = 0;
   while (i < expr.length) {
     const ch = expr[i];
-    if (ch === ".") {
+    if (ch === "." || ch === " " || ch === "\t" || ch === "\n") {
       i += 1;
       continue;
     }
+    if (ch === "}" || ch === "]") {
+      throw new Error(`Unexpected '${ch}' in jsonPath: ${expr}`);
+    }
     if (ch === "{") {
-      const close = expr.indexOf("}", i + 1);
+      const close = findMatchingClose(expr, i, "{", "}");
       if (close < 0)
         throw new Error(`Unclosed projection '{' in jsonPath: ${expr}`);
-      const inner = expr.slice(i + 1, close);
-      const fields = inner
-        .split(",")
+      const inner = expr.slice(i + 1, close).trim();
+      if (!inner) {
+        throw new Error(`Empty projection '{}' in jsonPath: ${expr}`);
+      }
+      const rawEntries = splitTopLevel(inner, ",")
         .map((s) => s.trim())
         .filter(Boolean);
+      const fields: PickFieldSpec[] = rawEntries.map((entry) => {
+        const colonIdx = findTopLevelColon(entry);
+        if (colonIdx >= 0) {
+          const aliasRaw = entry.slice(0, colonIdx).trim();
+          const subRaw = entry.slice(colonIdx + 1).trim();
+          if (!aliasRaw || !subRaw) {
+            throw new Error(`Invalid aliased field '${entry}' in jsonPath`);
+          }
+          const alias = unquoteString(aliasRaw);
+          return {
+            alias,
+            tokens: tokenizeJsonPath(stripLeadingRoot(subRaw)),
+          };
+        }
+        return {
+          alias: entry,
+          tokens: tokenizeJsonPath(stripLeadingRoot(entry)),
+        };
+      });
       tokens.push({ kind: "pick", fields });
       i = close + 1;
       continue;
     }
     if (ch === "[") {
-      const close = expr.indexOf("]", i + 1);
+      const close = findMatchingClose(expr, i, "[", "]");
       if (close < 0) throw new Error(`Unclosed '[' in jsonPath: ${expr}`);
       const inner = expr.slice(i + 1, close).trim();
       if (inner === "" || inner === "*") {
         tokens.push({ kind: "map" });
+      } else if (inner.startsWith("?")) {
+        tokens.push({
+          kind: "filter",
+          filter: parseFilterPredicate(inner.slice(1)),
+        });
       } else if (
         (inner.startsWith('"') && inner.endsWith('"')) ||
         (inner.startsWith("'") && inner.endsWith("'"))
       ) {
-        tokens.push({ kind: "key", key: inner.slice(1, -1) });
+        tokens.push({ kind: "key", key: unquoteString(inner) });
       } else if (inner.includes("..") || inner.includes(":")) {
         const sep = inner.includes("..") ? ".." : ":";
         const [a, b] = inner.split(sep).map((s) => s.trim());
@@ -754,7 +1131,7 @@ function tokenizeJsonPath(expr: string): PathToken[] {
         tokens.push({ kind: "slice", start, end });
       } else {
         const idx = Number.parseInt(inner, 10);
-        if (Number.isNaN(idx)) {
+        if (Number.isNaN(idx) || String(idx) !== inner) {
           tokens.push({ kind: "key", key: inner });
         } else {
           tokens.push({ kind: "index", index: idx });
@@ -768,12 +1145,18 @@ function tokenizeJsonPath(expr: string): PathToken[] {
       end < expr.length &&
       expr[end] !== "." &&
       expr[end] !== "[" &&
-      expr[end] !== "{"
+      expr[end] !== "{" &&
+      expr[end] !== "}" &&
+      expr[end] !== "]"
     ) {
       end += 1;
     }
     const key = expr.slice(i, end).trim();
-    if (key) tokens.push({ kind: "key", key });
+    if (key === "*") {
+      tokens.push({ kind: "map" });
+    } else if (key) {
+      tokens.push({ kind: "key", key });
+    }
     i = end;
   }
   return tokens;
@@ -805,9 +1188,35 @@ function evalJsonTokens(
     if (pos + 1 >= tokens.length) return sliced;
     return sliced.map((item) => evalJsonTokens(item, tokens, pos + 1));
   }
-  if (tok.kind === "map") {
+  if (tok.kind === "filter") {
     if (!Array.isArray(cur)) return undefined;
-    return cur.map((item) => evalJsonTokens(item, tokens, pos + 1));
+    const filtered = cur.filter((item) => evalFilterPredicate(item, tok.filter));
+    if (pos + 1 >= tokens.length) return filtered;
+    // Next token could be [0..5], [0], [].foo, or {id,title} — let evalJsonTokens handle filtered array cleanly.
+    const nextTok = tokens[pos + 1];
+    if (
+      nextTok.kind === "index" ||
+      nextTok.kind === "slice" ||
+      nextTok.kind === "map" ||
+      nextTok.kind === "filter" ||
+      nextTok.kind === "pick"
+    ) {
+      return evalJsonTokens(filtered, tokens, pos + 1);
+    }
+    return filtered.map((item) => evalJsonTokens(item, tokens, pos + 1));
+  }
+  if (tok.kind === "map") {
+    if (Array.isArray(cur)) {
+      return cur.map((item) => evalJsonTokens(item, tokens, pos + 1));
+    }
+    if (typeof cur === "object") {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(cur as Record<string, unknown>)) {
+        out[k] = evalJsonTokens(v, tokens, pos + 1);
+      }
+      return out;
+    }
+    return undefined;
   }
   if (tok.kind === "pick") {
     const pickOne = (obj: unknown): Record<string, unknown> | undefined => {
@@ -815,8 +1224,7 @@ function evalJsonTokens(
         return undefined;
       const out: Record<string, unknown> = {};
       for (const field of tok.fields) {
-        const subTokens = tokenizeJsonPath(field);
-        out[field] = evalJsonTokens(obj, subTokens, 0);
+        out[field.alias] = evalJsonTokens(obj, field.tokens, 0);
       }
       return out;
     };
@@ -877,9 +1285,188 @@ function takeTailLines(
   return { text: out.join("\n"), startIdx };
 }
 
+const PRIMARY_ID_KEYS = [
+  "path",
+  "identifier",
+  "id",
+  "key",
+  "slug",
+  "name",
+  "tool",
+  "url",
+];
+const SECONDARY_LABEL_KEYS = ["title", "name", "summary", "subject"];
+const TERTIARY_META_KEYS = [
+  "status",
+  "state",
+  "type",
+  "kind",
+  "region",
+  "level",
+  "severity",
+];
+
+function scalarPreview(val: unknown, maxLen: number): string | undefined {
+  if (typeof val === "string") {
+    const clean = val.replace(/\s+/g, " ").trim();
+    if (!clean) return undefined;
+    return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean;
+  }
+  if (typeof val === "number" || typeof val === "boolean") {
+    return String(val);
+  }
+  if (val && typeof val === "object" && !Array.isArray(val)) {
+    const obj = val as Record<string, unknown>;
+    if (typeof obj.name === "string" && obj.name.trim()) {
+      return scalarPreview(obj.name, maxLen);
+    }
+  }
+  return undefined;
+}
+
+/**
+ * When a spilled JSON document contains an array of objects with recognizable
+ * identifier/title fields (e.g. Code Mode `search()` tool lists, Linear issues,
+ * GitHub PRs, Flipt flags), emit a compact 1-line-per-item index so the model
+ * can jump straight to the exact record without a blind extra discovery turn.
+ */
+export function buildJsonArrayIndexPreview(
+  value: unknown,
+  maxBytes = 1_400,
+  maxItems = 25,
+): { label: string; total: number; text: string } | undefined {
+  const candidates: Array<{ label: string; arr: Record<string, unknown>[] }> =
+    [];
+  const consider = (label: string, arr: unknown) => {
+    if (!Array.isArray(arr) || arr.length < 2) return;
+    const objCount = arr
+      .slice(0, 5)
+      .filter((x) => x && typeof x === "object" && !Array.isArray(x)).length;
+    if (objCount < Math.min(2, arr.length)) return;
+    candidates.push({ label, arr: arr as Record<string, unknown>[] });
+  };
+
+  if (Array.isArray(value)) {
+    consider("$", value);
+  } else if (value && typeof value === "object") {
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      consider(k, v);
+      if (v && typeof v === "object" && !Array.isArray(v)) {
+        for (const [k2, v2] of Object.entries(v as Record<string, unknown>)) {
+          consider(`${k}.${k2}`, v2);
+        }
+      }
+    }
+  }
+  if (candidates.length === 0) return undefined;
+  candidates.sort((a, b) => b.arr.length - a.arr.length);
+  const chosen = candidates[0];
+  const sample = chosen.arr[0];
+  if (!sample || typeof sample !== "object") return undefined;
+
+  const primaryKey = PRIMARY_ID_KEYS.find(
+    (k) => scalarPreview(sample[k], 60) !== undefined,
+  );
+  const secondaryKey = SECONDARY_LABEL_KEYS.find(
+    (k) => k !== primaryKey && scalarPreview(sample[k], 60) !== undefined,
+  );
+  const tertiaryKey = TERTIARY_META_KEYS.find(
+    (k) =>
+      k !== primaryKey &&
+      k !== secondaryKey &&
+      scalarPreview(sample[k], 24) !== undefined,
+  );
+
+  if (!primaryKey && !secondaryKey) return undefined;
+
+  const lines: string[] = [];
+  let bytes = 0;
+  let shown = 0;
+  const cap = Math.min(chosen.arr.length, maxItems);
+  for (let i = 0; i < cap; i += 1) {
+    const item = chosen.arr[i];
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const p = primaryKey ? scalarPreview(item[primaryKey], 56) : undefined;
+    const s = secondaryKey ? scalarPreview(item[secondaryKey], 56) : undefined;
+    const t = tertiaryKey ? scalarPreview(item[tertiaryKey], 24) : undefined;
+    const main = p && s ? `${p}: ${s}` : (p ?? s);
+    if (!main) continue;
+    const entry = `  [${i}] ${main}${t ? ` (${t})` : ""}`;
+    const add = utf8Bytes(entry) + 1;
+    if (lines.length > 0 && bytes + add > maxBytes) break;
+    lines.push(entry);
+    bytes += add;
+    shown += 1;
+  }
+
+  if (lines.length < 2) return undefined;
+  if (chosen.arr.length > shown) {
+    lines.push(`  ... (+${chosen.arr.length - shown} more)`);
+  }
+  return {
+    label: chosen.label,
+    total: chosen.arr.length,
+    text: lines.join("\n"),
+  };
+}
+
+function tryParseNdjson(
+  lines: readonly string[],
+  maxBytes = MAX_JSON_PARSE_BYTES,
+): { ok: true; records: Array<{ line: number; value: Record<string, unknown> }> } | { ok: false } {
+  if (lines.length < 3) return { ok: false };
+  const nonEmpty: Array<{ line: number; text: string }> = [];
+  let totalLen = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    const t = lines[i].trim();
+    if (!t) continue;
+    totalLen += t.length;
+    if (totalLen > maxBytes) return { ok: false };
+    nonEmpty.push({ line: i + 1, text: t });
+  }
+  if (nonEmpty.length < 3) return { ok: false };
+
+  // Quick probe on head + tail before parsing all records
+  const sample = [
+    ...nonEmpty.slice(0, 8),
+    ...nonEmpty.slice(-4),
+  ];
+  let sampleOk = 0;
+  for (const s of sample) {
+    if (!s.text.startsWith("{") || !s.text.endsWith("}")) continue;
+    try {
+      const parsed = JSON.parse(s.text);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        sampleOk += 1;
+      }
+    } catch {
+      // not JSON
+    }
+  }
+  if (sampleOk < Math.ceil(sample.length * 0.9)) return { ok: false };
+
+  const records: Array<{ line: number; value: Record<string, unknown> }> = [];
+  const cap = Math.min(nonEmpty.length, 5_000);
+  for (let i = 0; i < cap; i += 1) {
+    const item = nonEmpty[i];
+    if (!item.text.startsWith("{")) continue;
+    try {
+      const parsed = JSON.parse(item.text);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        records.push({ line: item.line, value: parsed as Record<string, unknown> });
+      }
+    } catch {
+      // skip malformed log line
+    }
+  }
+  if (records.length < 3 || records.length < cap * 0.8) return { ok: false };
+  return { ok: true, records };
+}
+
 /**
  * Build a high-signal bounded preview when spilling large tool output to disk.
- * - For valid JSON: compact structural schema/shape + jsonPath hints.
+ * - For valid JSON: compact structural schema/shape + identifier array index + jsonPath hints.
+ * - For NDJSON/JSONL: record count, schema, error/warn records, and first/last records.
  * - For unified diffs: head + omitted file TOC (`diff --git` + hunk counts) + tail.
  * - For text/logs: head + multi-line error/traceback highlights from omitted middle + tail.
  */
@@ -901,20 +1488,87 @@ export function buildSmartSpillPreview(
 
   const parsedJson = tryParseJson(cleanText);
   if (parsedJson.ok) {
+    const shapeBudget = Math.max(900, Math.floor((params.headBytes + params.tailBytes) * 0.6));
     let shape = buildJsonShapeSummary(parsedJson.value, 3, 18);
-    if (utf8Bytes(shape) > params.headBytes + params.tailBytes) {
+    if (utf8Bytes(shape) > shapeBudget) {
       shape = buildJsonShapeSummary(parsedJson.value, 2, 12);
     }
-    if (utf8Bytes(shape) > params.headBytes + params.tailBytes) {
-      shape = `${shape.slice(0, params.headBytes + params.tailBytes - 20)}\n...`;
+    if (utf8Bytes(shape) > shapeBudget) {
+      shape = `${shape.slice(0, shapeBudget - 20)}\n...`;
     }
+    const indexBudget = Math.min(
+      1_400,
+      Math.max(0, params.headBytes + params.tailBytes - utf8Bytes(shape)),
+    );
+    const arrIndex =
+      indexBudget >= 300
+        ? buildJsonArrayIndexPreview(parsedJson.value, indexBudget, 25)
+        : undefined;
+    const indexBlock = arrIndex
+      ? `\n\nItems (${arrIndex.label}, ${arrIndex.total} total):\n${arrIndex.text}`
+      : "";
     const header = `[${params.tool} JSON output condensed: ${formatBytes(totalBytes)}, ${totalLines} lines → saved to ${params.spillPath}]`;
     const exitNote =
       typeof params.exitCode === "number" && params.exitCode !== 0
         ? `\nExit code: ${params.exitCode}`
         : "";
-    const hint = `Use inspect_output(path="${params.spillPath}", jsonPath="...") to query fields/slices (e.g. "items[0..5]", "items[].{id,title}"), or pattern/question for targeted extraction.`;
-    return `${header}\nShape:\n${shape}${exitNote}\n\n${hint}`;
+    const hint = `Use inspect_output(path="${params.spillPath}", jsonPath="...") to query fields/filters/slices (e.g. "items[0..5]", "items[?status=='open'].{id,title}", "{a: x.y, b: z[0]}"), or pattern/question for targeted extraction.`;
+    return `${header}\nShape:\n${shape}${indexBlock}${exitNote}\n\n${hint}`;
+  }
+
+  const ndjson = tryParseNdjson(lines);
+  if (ndjson.ok) {
+    const { records } = ndjson;
+    const first = records[0];
+    const last = records[records.length - 1];
+    const schema = buildJsonShapeSummary(first.value, 2, 14);
+    const errorRecs: string[] = [];
+    let totalErrorRecs = 0;
+    for (let i = 0; i < records.length; i += 1) {
+      const r = records[i];
+      const lvl = String(
+        r.value.level ?? r.value.severity ?? r.value.status ?? "",
+      );
+      const hasErr =
+        /^(?:err|error|fatal|panic|crit|critical|fail|failed|warn|warning)/i.test(
+          lvl,
+        ) || Boolean(r.value.error);
+      if (hasErr) {
+        totalErrorRecs += 1;
+        if (errorRecs.length < 6) {
+          const s = JSON.stringify(r.value);
+          errorRecs.push(
+            `  L${r.line}: ${s.length > 220 ? `${s.slice(0, 217)}...` : s}`,
+          );
+        }
+      }
+    }
+    const firstStr = JSON.stringify(first.value);
+    const lastStr = JSON.stringify(last.value);
+    const parts = [
+      `[${params.tool} NDJSON output condensed: ${formatBytes(totalBytes)}, ${records.length} JSON records (${totalLines} lines) → saved to ${params.spillPath}]`,
+      `Record shape:\n${schema}`,
+      `First (L${first.line}): ${firstStr.length > 260 ? `${firstStr.slice(0, 257)}...` : firstStr}`,
+    ];
+    if (errorRecs.length > 0) {
+      const errHeader =
+        totalErrorRecs === errorRecs.length
+          ? `All ${totalErrorRecs} error/warn record${totalErrorRecs === 1 ? "" : "s"} (exhaustive scan of ${records.length} records):`
+          : `Error/warn records (showing first ${errorRecs.length} of ${totalErrorRecs} total):`;
+      parts.push(`${errHeader}\n${errorRecs.join("\n")}`);
+    } else if (records.length < 5_000) {
+      parts.push(`Error/warn records: 0 (exhaustive scan of ${records.length} records)`);
+    }
+    parts.push(
+      `Last (L${last.line}): ${lastStr.length > 260 ? `${lastStr.slice(0, 257)}...` : lastStr}`,
+    );
+    if (typeof params.exitCode === "number" && params.exitCode !== 0) {
+      parts.push(`Exit code: ${params.exitCode}`);
+    }
+    parts.push(
+      `Use inspect_output(path="${params.spillPath}", pattern=...|offset/limit|question) to inspect records.`,
+    );
+    return parts.join("\n\n");
   }
 
   const head = takeHeadLines(lines, params.headBytes);
@@ -953,6 +1607,7 @@ export function buildSmartSpillPreview(
 
   // Extract high-signal error/failure lines (+ up to 2 trailing traceback/detail lines) from omitted middle.
   const errorLines: string[] = [];
+  let errorLinesTruncated = false;
   if (
     omittedCount > 0 &&
     params.errorBytes > 0 &&
@@ -981,11 +1636,25 @@ export function buildSmartSpillPreview(
     for (let i = omittedStart; i < omittedEnd; i += 1) {
       const raw = lines[i];
       if (!raw || !ERROR_LINE_RE.test(raw)) continue;
-      if (!pushErrLine(i)) break;
-      if (ERROR_CONTEXT_ANCHOR_RE.test(raw)) {
-        if (!pushErrLine(i + 1)) break;
-        if (!pushErrLine(i + 2)) break;
+      if (!pushErrLine(i)) {
+        errorLinesTruncated = true;
+        break;
       }
+      if (ERROR_CONTEXT_ANCHOR_RE.test(raw)) {
+        if (!pushErrLine(i + 1)) {
+          errorLinesTruncated = true;
+          break;
+        }
+        if (!pushErrLine(i + 2)) {
+          errorLinesTruncated = true;
+          break;
+        }
+      }
+    }
+    if (errorLinesTruncated) {
+      errorLines.push(
+        "  ... (more error lines in omitted section; use inspect_output(path, pattern=...) to see all)",
+      );
     }
   }
 
@@ -1001,11 +1670,16 @@ export function buildSmartSpillPreview(
         omittedDiffFiles.length > shown.length
           ? `\n  ... (+${omittedDiffFiles.length - shown.length} more files)`
           : "";
-      parts.push(`Files in omitted diff:\n${shown.join("\n")}${more}`);
+      const diffHeader =
+        omittedDiffFiles.length <= shown.length
+          ? `All ${omittedDiffFiles.length} files in omitted diff:`
+          : `Files in omitted diff (first ${shown.length} of ${omittedDiffFiles.length}):`;
+      parts.push(`${diffHeader}\n${shown.join("\n")}${more}`);
     } else if (errorLines.length > 0) {
-      parts.push(
-        `Error/failure lines in omitted section:\n${errorLines.join("\n")}`,
-      );
+      const errLabel = errorLinesTruncated
+        ? "Error/failure lines in omitted section (truncated):"
+        : "All error/failure lines in omitted section:";
+      parts.push(`${errLabel}\n${errorLines.join("\n")}`);
     }
     parts.push("");
   }
@@ -1088,16 +1762,20 @@ export function compactWebSearchOutput(
   const reservedHeaders = parsed.reduce((acc, s) => acc + s.headerBytes + 3, 0);
   let remainingBodyBudget = Math.max(400, totalBudget - reservedHeaders);
 
-  // Water-fill body budget: short sections get their full body, remaining budget redistributes to long sections.
+  // Rank-weighted water-filling: short sections get their full body, top-3 ranked hits get 1.5x weight
+  // so key facts/code snippets in top results survive without starving later results.
+  const weights = parsed.map((_, idx) => (idx < 3 ? 1.5 : 1));
   const bodyAlloc = new Array<number>(parsed.length).fill(0);
   const active = new Set<number>(
     parsed.map((s, idx) => (s.bodyBytes > 0 ? idx : -1)).filter((i) => i >= 0),
   );
   while (active.size > 0 && remainingBodyBudget > 0) {
-    const share = Math.floor(remainingBodyBudget / active.size);
-    if (share <= 0) break;
+    let weightSum = 0;
+    for (const idx of active) weightSum += weights[idx];
+    if (weightSum <= 0) break;
     let progressed = false;
     for (const idx of [...active]) {
+      const share = Math.floor((remainingBodyBudget * weights[idx]) / weightSum);
       const need = parsed[idx].bodyBytes - bodyAlloc[idx];
       if (need <= share) {
         bodyAlloc[idx] += need;
@@ -1108,9 +1786,12 @@ export function compactWebSearchOutput(
     }
     if (!progressed) {
       for (const idx of active) {
+        const share = Math.floor(
+          (remainingBodyBudget * weights[idx]) / weightSum,
+        );
         bodyAlloc[idx] += share;
-        remainingBodyBudget -= share;
       }
+      remainingBodyBudget = 0;
       break;
     }
   }
@@ -1850,8 +2531,43 @@ export function searchSpillContent(
       bytes += 3;
     }
     for (let i = start; i <= end; i += 1) {
-      const mark = hitSet.has(i) ? ">" : " ";
-      const lineStr = `${mark} L${i + 1}: ${truncateLineCentered(lines[i], 300, hitSet.has(i) ? re : undefined)}`;
+      const isHit = hitSet.has(i);
+      const rawLine = lines[i];
+      // For minified/very long single lines (e.g. 50 KB 1-line JSON), emit multiple non-overlapping
+      // match windows along the line instead of returning only the very first occurrence.
+      if (isHit && rawLine.length > 2_000) {
+        const gFlags = re.flags.includes("g") ? re.flags : `${re.flags}g`;
+        const gRe = new RegExp(re.source, gFlags);
+        let emitted = 0;
+        let lastCenter = -1_000;
+        let m: RegExpExecArray | null;
+        while ((m = gRe.exec(rawLine)) !== null) {
+          if (m[0].length === 0) {
+            gRe.lastIndex += 1;
+            continue;
+          }
+          const hitPos = m.index;
+          if (hitPos - lastCenter < 180) continue;
+          lastCenter = hitPos;
+          const half = 140;
+          const winStart = Math.max(0, hitPos - half);
+          const winEnd = Math.min(rawLine.length, winStart + 280);
+          const snippet = `${winStart > 0 ? "..." : ""}${rawLine.slice(winStart, winEnd)}${winEnd < rawLine.length ? "..." : ""}`;
+          const lineStr = `> L${i + 1} @char ${hitPos}: ${snippet}`;
+          const add = utf8Bytes(lineStr) + 1;
+          if (bytes + add > maxBytes || emitted >= limit) {
+            truncated = true;
+            break;
+          }
+          out.push(lineStr);
+          bytes += add;
+          emitted += 1;
+        }
+        if (truncated) break;
+        continue;
+      }
+      const mark = isHit ? ">" : " ";
+      const lineStr = `${mark} L${i + 1}: ${truncateLineCentered(rawLine, 300, isHit ? re : undefined)}`;
       const add = utf8Bytes(lineStr) + 1;
       if (bytes + add > maxBytes) {
         truncated = true;
@@ -1887,24 +2603,30 @@ export function sliceSpillContent(
   const out: string[] = [];
   let bytes = 0;
   let lastLine = startLine - 1;
-  for (
-    let i = startLine - 1;
-    i < Math.min(lines.length, startLine - 1 + limit);
-    i += 1
-  ) {
+  const targetEnd = Math.min(lines.length, startLine - 1 + limit);
+  let hitByteCap = false;
+  for (let i = startLine - 1; i < targetEnd; i += 1) {
     const raw = lines[i];
     const lineStr = `L${i + 1}: ${raw.length > 1000 ? `${raw.slice(0, 997)}...` : raw}`;
     const add = utf8Bytes(lineStr) + 1;
-    if (out.length > 0 && bytes + add > maxBytes) break;
+    if (out.length > 0 && bytes + add > maxBytes) {
+      hitByteCap = true;
+      break;
+    }
     out.push(lineStr);
     bytes += add;
     lastLine = i + 1;
   }
 
+  const shownCount = Math.max(1, lastLine - startLine + 1);
+  const nextLimit = hitByteCap ? shownCount : limit;
   const header = `[Lines L${startLine}–L${lastLine} of ${lines.length} (${formatBytes(utf8Bytes(text))})]`;
+  const capHint = hitByteCap
+    ? `stopped at ${formatBytes(maxBytes)} slice cap; `
+    : "";
   const footer =
     lastLine < lines.length
-      ? `\n[${lines.length - lastLine} lines remaining; call inspect_output(path, offset=${lastLine + 1}, limit=${limit}) to continue.]`
+      ? `\n[${capHint}${lines.length - lastLine} lines remaining; use pattern/question to jump directly or inspect_output(path, offset=${lastLine + 1}, limit=${nextLimit}).]`
       : "";
   return `${header}\n${out.join("\n")}${footer}`;
 }
@@ -1949,6 +2671,15 @@ export default {
 
     const registrations: Array<{ dispose: () => Promise<void> }> = [];
     const baseDir = ctx.location?.directory;
+    const webfetchCache = new Map<
+      string,
+      {
+        fullText: string;
+        spillPath?: string;
+        metadata?: Record<string, unknown>;
+        fetchedAt: number;
+      }
+    >();
 
     // 1. Register `inspect_output` and wrap `grep` + `webfetch` + nudge `shell` via ctx.tool.transform.
     registrations.push(
@@ -1960,7 +2691,7 @@ export default {
           const wrappedGrep: ToolInfoLike = {
             name: "grep",
             description:
-              'Search file contents with ripgrep. Defaults to output_mode="auto": returns full matching lines immediately for narrow searches (<=20 matches, <=4KB) and collapses broad searches to a per-file match summary plus spill path. Pass output_mode="files_with_matches", "count", or "content" explicitly when needed.',
+              'Search file contents with ripgrep (use literal: true for exact symbols like braces/parens). Defaults to output_mode="auto": returns full matching lines immediately for narrow searches (<=20 matches, <=4KB) and collapses broad searches to a per-file match summary plus spill path. Pass output_mode="files_with_matches", "count", or "content" explicitly when needed.',
             options: origGrep.options,
             input: {
               type: "object",
@@ -2158,46 +2889,103 @@ export default {
                 raw?: boolean;
                 timeout?: number;
               };
+              const format = inp.format ?? "markdown";
               const forward: Record<string, unknown> = {
                 url: inp.url,
-                format: inp.format ?? "markdown",
+                format,
               };
               if (inp.timeout !== undefined) forward.timeout = inp.timeout;
 
-              const origRes = await origExec(forward, context);
-              // Built-in webfetch places converted markdown/text in `output.output`
-              // while `content` can hold raw HTML before toModelOutput runs.
-              const structuredOut =
-                origRes.output &&
-                typeof origRes.output === "object" &&
-                typeof (origRes.output as Record<string, unknown>).output ===
-                  "string"
-                  ? ((origRes.output as Record<string, unknown>)
-                      .output as string)
-                  : undefined;
-              const rawText = stripTerminalNoise(
-                structuredOut && structuredOut.length > 0
-                  ? structuredOut
-                  : extractResultText(origRes),
-              );
-              const existingSpill = extractExistingSpillPath(rawText, origRes);
-              let fullText = rawText;
-              if (existingSpill) {
-                try {
-                  const st = statSync(existingSpill);
-                  fullText =
-                    st.size <= opts.maxInspectFileBytes
-                      ? stripTerminalNoise(readFileSync(existingSpill, "utf8"))
-                      : stripTerminalNoise(
-                          readBoundedFileHeadTail(existingSpill, st.size),
-                        );
-                } catch {
-                  fullText = rawText;
+              const cacheKey = `${format}::${inp.url.trim()}`;
+              let fullText = "";
+              let existingSpill: string | undefined;
+              let origMeta: Record<string, unknown> | undefined;
+              let cacheHit = false;
+
+              if (opts.webfetchCacheTtlMs > 0) {
+                const cached = webfetchCache.get(cacheKey);
+                if (cached) {
+                  const expired =
+                    Date.now() - cached.fetchedAt > opts.webfetchCacheTtlMs;
+                  const spillValid =
+                    !cached.spillPath || existsSync(cached.spillPath);
+                  if (!expired && spillValid) {
+                    // Refresh LRU position
+                    webfetchCache.delete(cacheKey);
+                    webfetchCache.set(cacheKey, cached);
+                    fullText = cached.fullText;
+                    existingSpill = cached.spillPath;
+                    origMeta = cached.metadata;
+                    cacheHit = true;
+                  } else {
+                    webfetchCache.delete(cacheKey);
+                  }
+                }
+              }
+
+              if (!cacheHit) {
+                const origRes = await origExec(forward, context);
+                origMeta = origRes.metadata;
+                // Built-in webfetch places converted markdown/text in `output.output`
+                // while `content` can hold raw HTML before toModelOutput runs.
+                const structuredOut =
+                  origRes.output &&
+                  typeof origRes.output === "object" &&
+                  typeof (origRes.output as Record<string, unknown>).output ===
+                    "string"
+                    ? ((origRes.output as Record<string, unknown>)
+                        .output as string)
+                    : undefined;
+                const rawText = stripTerminalNoise(
+                  structuredOut && structuredOut.length > 0
+                    ? structuredOut
+                    : extractResultText(origRes),
+                );
+                existingSpill = extractExistingSpillPath(rawText, origRes);
+                fullText = rawText;
+                if (existingSpill) {
+                  try {
+                    const st = statSync(existingSpill);
+                    fullText =
+                      st.size <= opts.maxInspectFileBytes
+                        ? stripTerminalNoise(readFileSync(existingSpill, "utf8"))
+                        : stripTerminalNoise(
+                            readBoundedFileHeadTail(existingSpill, st.size),
+                          );
+                  } catch {
+                    fullText = rawText;
+                  }
                 }
               }
 
               const fullBytes = utf8Bytes(fullText);
               const fullLines = fullText.split("\n").length;
+
+              const cacheEntry = (spillPath?: string) => {
+                if (
+                  opts.webfetchCacheTtlMs <= 0 ||
+                  fullBytes <= 0 ||
+                  fullBytes > WEBFETCH_CACHE_MAX_ENTRY_BYTES ||
+                  /^(?:error:|failed to fetch|http [45]\d\d)/i.test(
+                    fullText.trimStart(),
+                  )
+                ) {
+                  return;
+                }
+                if (
+                  !webfetchCache.has(cacheKey) &&
+                  webfetchCache.size >= WEBFETCH_CACHE_MAX_ENTRIES
+                ) {
+                  const oldest = webfetchCache.keys().next().value;
+                  if (oldest !== undefined) webfetchCache.delete(oldest);
+                }
+                webfetchCache.set(cacheKey, {
+                  fullText,
+                  spillPath,
+                  metadata: origMeta,
+                  fetchedAt: Date.now(),
+                });
+              };
 
               // Small page passthrough (zero latency, zero progressive-disclosure tax)
               if (
@@ -2205,23 +2993,28 @@ export default {
                 (inp.question && fullBytes <= opts.webfetchQuestionMinBytes) ||
                 (inp.raw && fullBytes <= opts.shellMaxBytes)
               ) {
+                cacheEntry(existingSpill);
                 return {
                   content: [{ type: "text", text: fullText }],
-                  metadata: origRes.metadata,
+                  metadata: {
+                    ...(origMeta ?? {}),
+                    ...(cacheHit ? { leanCacheHit: true } : {}),
+                  },
                 };
               }
 
               const isJsonBody = tryParseJson(fullText).ok;
               const ext = isJsonBody
                 ? ".json"
-                : inp.format === "html"
+                : format === "html"
                   ? ".html"
-                  : inp.format === "text"
+                  : format === "text"
                     ? ".txt"
                     : ".md";
               const spillPath =
                 existingSpill ??
                 writeSpillFile(opts.spillDir, "webfetch", fullText, ext);
+              cacheEntry(spillPath);
 
               // Preserve raw/JSON structure losslessly when `raw: true` OR when JSON is fetched without a question.
               if (inp.raw || (isJsonBody && !inp.question)) {
@@ -2239,6 +3032,7 @@ export default {
                   tool: "webfetch",
                   sessionID: context.sessionID,
                   mode,
+                  cacheHit,
                   origBytes: fullBytes,
                   sentBytes: utf8Bytes(preview),
                   savedBytes: fullBytes - utf8Bytes(preview),
@@ -2247,9 +3041,10 @@ export default {
                 return {
                   content: [{ type: "text", text: preview }],
                   metadata: {
-                    ...(origRes.metadata ?? {}),
+                    ...(origMeta ?? {}),
                     spillPath,
                     leanMode: mode,
+                    ...(cacheHit ? { leanCacheHit: true } : {}),
                   },
                 };
               }
@@ -2267,12 +3062,14 @@ export default {
 
               let finalText: string;
               let mode: string;
+              let extractorModel: string | undefined;
               try {
                 const extracted = await runExtractorWithFallback(
                   ctx,
                   opts,
                   prompt,
                 );
+                extractorModel = extracted.model;
                 mode = inp.question ? "qa_extract" : "auto_digest";
                 finalText =
                   `${extracted.text}\n\n` +
@@ -2295,6 +3092,8 @@ export default {
                 tool: "webfetch",
                 sessionID: context.sessionID,
                 mode,
+                cacheHit,
+                ...(extractorModel ? { extractorModel } : {}),
                 hasQuestion: Boolean(inp.question),
                 origBytes: fullBytes,
                 sentBytes,
@@ -2305,9 +3104,10 @@ export default {
               return {
                 content: [{ type: "text", text: finalText }],
                 metadata: {
-                  ...(origRes.metadata ?? {}),
+                  ...(origMeta ?? {}),
                   spillPath,
                   leanMode: mode,
+                  ...(cacheHit ? { leanCacheHit: true } : {}),
                 },
               };
             },
@@ -2320,7 +3120,7 @@ export default {
         editor.add({
           name: "inspect_output",
           description:
-            "Inspect a saved tool-output spill file without loading the entire file into context. Supports four modes: (1) `pattern` regex/literal search with context lines, (2) `jsonPath` queries on spilled JSON (e.g. 'keys', 'items[0..5]', 'items[].{id,title}'), (3) `offset`+`limit` line slices, or (4) `question` answered by a fast sub-model over the full file. Restricted to OpenCode spill files.",
+            "Inspect a saved tool-output spill file without loading the entire file into context. Supports four modes: (1) `pattern` regex/literal search with context lines, (2) `jsonPath` queries on spilled JSON (supports slices 'items[0..5]', filters 'items[?status==\"open\"].{id,title}', aliases '{a: x.y, b: z[0]}', and wildcards '*.answer'), (3) `offset`+`limit` line slices, or (4) `question` answered by a fast sub-model over the full file. Restricted to OpenCode spill files.",
           options: { codemode: false },
           input: {
             type: "object",
@@ -2352,7 +3152,7 @@ export default {
               jsonPath: {
                 type: "string",
                 description:
-                  'Query spilled JSON (e.g. "keys", "items[0..10]", "data.nodes[].{id,title}")',
+                  'Query spilled JSON (e.g. "keys", "items[0..10]", "items[?region==\'eu\'].{id,title}", "{a: x.y, b: z[0]}", "*.answer")',
               },
               question: {
                 type: "string",
@@ -2562,24 +3362,39 @@ export default {
       }),
     );
 
-    // 3. Cache-safe execution-time spill guard on `shell`, `execute`, and `websearch`.
+    // 3. Cache-safe execution-time spill guard on `shell`, `execute`, `websearch`,
+    //    and (when otherToolsMaxBytes > 0) oversized direct MCP / custom tool outputs.
     registrations.push(
       await ctx.tool.hook("execute.after", (event: ToolExecuteAfterEvent) => {
         if (event.status !== "completed" || !event.result) return;
         if (event.codemode) return; // Never mutate internal Code Mode sub-calls; only bound outer `execute`.
-        if (
-          event.tool !== "shell" &&
-          event.tool !== "execute" &&
-          event.tool !== "websearch"
-        ) {
-          return;
+        const isKnownTool =
+          event.tool === "shell" ||
+          event.tool === "execute" ||
+          event.tool === "websearch";
+        if (!isKnownTool) {
+          if (
+            opts.otherToolsMaxBytes <= 0 ||
+            PROTECTED_BUILTIN_TOOLS.has(event.tool)
+          ) {
+            return;
+          }
         }
         if (hasNonTextContent(event.result)) return;
 
         const rawText = extractResultText(event.result);
         if (!rawText) return;
-        const clean = stripTerminalNoise(rawText);
+        let clean = stripTerminalNoise(rawText);
         const origBytes = utf8Bytes(rawText);
+        // For non-JSON shell logs without an existing on-disk spill file, collapse long runs
+        // of identical repeated lines (e.g. warning floods) before checking the spill threshold.
+        if (
+          event.tool === "shell" &&
+          !extractExistingSpillPath(rawText, event.result) &&
+          !tryParseJson(clean).ok
+        ) {
+          clean = collapseRepeatedLogLines(clean);
+        }
         const cleanBytes = utf8Bytes(clean);
 
         if (event.tool === "websearch") {
@@ -2637,7 +3452,11 @@ export default {
         }
 
         const threshold =
-          event.tool === "shell" ? opts.shellMaxBytes : opts.executeMaxBytes;
+          event.tool === "shell"
+            ? opts.shellMaxBytes
+            : event.tool === "execute"
+              ? opts.executeMaxBytes
+              : opts.otherToolsMaxBytes;
         if (cleanBytes <= threshold) {
           if (clean !== rawText) {
             event.result = replaceResultText(event.result, clean);
@@ -2664,11 +3483,19 @@ export default {
 
         // Check strictly-smaller invariant before writing a new spill file so tiny custom thresholds never enlarge output.
         const isJson = tryParseJson(fullForPreview).ok;
+        const isNdjson =
+          !isJson && tryParseNdjson(fullForPreview.split("\n")).ok;
+        const spillExt = isJson ? ".json" : isNdjson ? ".jsonl" : ".txt";
+        const safeToolPrefix =
+          event.tool
+            .replace(/[^a-zA-Z0-9_-]+/g, "_")
+            .replace(/^_+|_+$/g, "")
+            .slice(0, 32) || "tool";
         const placeholderPath =
           existingSpill ??
           join(
             opts.spillDir,
-            `lean_${event.tool}_${Date.now().toString(36)}_00000000${isJson ? ".json" : ".txt"}`,
+            `lean_${safeToolPrefix}_${Date.now().toString(36)}_00000000${spillExt}`,
           );
         const candidatePreview = buildSmartSpillPreview(fullForPreview, {
           tool: event.tool,
@@ -2688,12 +3515,7 @@ export default {
 
         const spillPath =
           existingSpill ??
-          writeSpillFile(
-            opts.spillDir,
-            event.tool,
-            clean,
-            isJson ? ".json" : ".txt",
-          );
+          writeSpillFile(opts.spillDir, event.tool, clean, spillExt);
         const preview =
           spillPath === placeholderPath
             ? candidatePreview
@@ -2717,7 +3539,11 @@ export default {
           event: "shape",
           tool: event.tool,
           sessionID: event.sessionID,
-          mode: isJson ? "json_spill" : "head_tail_spill",
+          mode: isJson
+            ? "json_spill"
+            : isNdjson
+              ? "ndjson_spill"
+              : "head_tail_spill",
           origBytes,
           sentBytes,
           savedBytes: origBytes - sentBytes,
