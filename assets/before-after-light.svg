@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="430" viewBox="0 0 960 430" role="img" aria-label="Before and after comparison showing opencode-lean-tools reducing a 42 KB pytest log to 3.9 KB while keeping error tracebacks and saving the full log on disk">
+  <defs>
+    <clipPath id="left-clip">
+      <rect x="12" y="12" width="432" height="406" rx="12"/>
+    </clipPath>
+    <clipPath id="right-clip">
+      <rect x="516" y="12" width="432" height="406" rx="12"/>
+    </clipPath>
+  </defs>
+
+  <rect width="960" height="430" rx="14" fill="#ffffff"/>
+
+  <!-- LEFT CARD: WITHOUT PLUGIN -->
+  <g clip-path="url(#left-clip)">
+    <rect x="12" y="12" width="432" height="406" rx="12" fill="#f6f8fa"/>
+    <rect x="12" y="12" width="432" height="46" fill="#eef2f6"/>
+    <line x1="12" y1="58" x2="444" y2="58" stroke="#d8dee4" stroke-width="1"/>
+
+    <circle cx="32" cy="35" r="5" fill="#cf222e"/>
+    <text x="46" y="39" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#1f2328">Default OpenCode</text>
+    <rect x="276" y="23" width="154" height="24" rx="12" fill="#ffebe9" stroke="#ff818266" stroke-width="1"/>
+    <text x="353" y="39" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#cf222e">42.0 KB · ~10.5K tok</text>
+
+    <text x="28" y="84" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11.2" fill="#59636e">$ pytest</text>
+    <text x="28" y="104" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#6e7781">========== test session starts ==========</text>
+    <text x="28" y="122" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#59636e">tests/test_01.py::test_case_001 PASSED</text>
+    <text x="28" y="139" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#59636e">tests/test_02.py::test_case_002 PASSED</text>
+    <text x="28" y="156" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#59636e" opacity="0.72">tests/test_03.py::test_case_003 PASSED</text>
+    <text x="28" y="173" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#59636e" opacity="0.50">tests/test_04.py::test_case_004 PASSED</text>
+    <text x="28" y="190" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#59636e" opacity="0.32">tests/test_05.py::test_case_005 PASSED</text>
+
+    <rect x="26" y="204" width="404" height="58" rx="8" fill="#ffebe9" stroke="#ff818266" stroke-width="1" stroke-dasharray="4 3"/>
+    <text x="228" y="228" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#cf222e">414 more PASSED lines pasted into chat</text>
+    <text x="228" y="248" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#59636e">Stays in context and gets re-read on every turn</text>
+
+    <text x="28" y="286" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#cf222e">FAILED test_sync.py::test_cursor_resume</text>
+    <text x="28" y="303" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#cf222e">FAILED test_webhooks.py::test_dedup_window</text>
+    <text x="28" y="322" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#59636e">2 failed, 418 passed in 14.82s</text>
+
+    <line x1="26" y1="348" x2="430" y2="348" stroke="#d8dee4" stroke-width="1"/>
+    <text x="28" y="369" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#59636e">Context footprint</text>
+    <text x="428" y="369" text-anchor="end" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="600" fill="#cf222e">100%</text>
+    <rect x="28" y="380" width="400" height="8" rx="4" fill="#e6ebf1"/>
+    <rect x="28" y="380" width="400" height="8" rx="4" fill="#cf222e"/>
+    <text x="28" y="405" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#6e7781">Every line billed again on turns 2, 3, 4 … 40</text>
+  </g>
+  <rect x="12" y="12" width="432" height="406" rx="12" fill="none" stroke="#d0d7de" stroke-width="1"/>
+
+  <!-- CENTER CONNECTOR -->
+  <rect x="454" y="182" width="52" height="24" rx="12" fill="#dafbe1" stroke="#4ac26b66" stroke-width="1"/>
+  <text x="480" y="198" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#1a7f37">-91%</text>
+  <line x1="458" y1="222" x2="498" y2="222" stroke="#59636e" stroke-width="2" stroke-linecap="round"/>
+  <polyline points="491,215 499,222 491,229" fill="none" stroke="#59636e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- RIGHT CARD: WITH OPENCODE-LEAN-TOOLS -->
+  <g clip-path="url(#right-clip)">
+    <rect x="516" y="12" width="432" height="406" rx="12" fill="#f6f8fa"/>
+    <rect x="516" y="12" width="432" height="46" fill="#eef2f6"/>
+    <line x1="516" y1="58" x2="948" y2="58" stroke="#d8dee4" stroke-width="1"/>
+
+    <circle cx="536" cy="35" r="5" fill="#2da44e"/>
+    <text x="550" y="39" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#1f2328">With opencode-lean-tools</text>
+    <rect x="786" y="23" width="148" height="24" rx="12" fill="#dafbe1" stroke="#4ac26b66" stroke-width="1"/>
+    <text x="860" y="39" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#1a7f37">3.9 KB · ~950 tok</text>
+
+    <text x="532" y="84" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11.2" fill="#59636e">$ pytest</text>
+    <text x="532" y="104" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#6e7781">collected 420 items</text>
+    <text x="532" y="124" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.8" fill="#6e7781">... [396 lines omitted (L12–L407 of 428)] ...</text>
+
+    <rect x="530" y="138" width="404" height="114" rx="8" fill="#fff8c5" stroke="#d4a72c66" stroke-width="1"/>
+    <text x="542" y="158" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#9a6700">Errors extracted from omitted middle:</text>
+    <text x="542" y="178" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#1f2328">L188: FAILED test_sync.py::test_cursor_resume</text>
+    <text x="542" y="195" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#59636e">L190: File "sync/cursor.py", line 314</text>
+    <text x="542" y="212" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#cf222e">L191: KeyError: 'cursor_epoch_914'</text>
+    <text x="542" y="232" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#1f2328">L299: FAILED test_webhooks.py::test_dedup</text>
+
+    <text x="532" y="274" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#59636e">2 failed, 418 passed in 14.82s · Exit code: 1</text>
+
+    <rect x="530" y="288" width="404" height="44" rx="8" fill="#ddf4ff" stroke="#54aeff66" stroke-width="1"/>
+    <text x="542" y="307" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#0969da">Saved &#x2192; .../tool-output/lean_shell_a1b2.txt</text>
+    <text x="542" y="323" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#59636e">Agent can drill in via inspect_output if anything is missing</text>
+
+    <line x1="530" y1="348" x2="934" y2="348" stroke="#d8dee4" stroke-width="1"/>
+    <text x="532" y="369" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#59636e">Context footprint</text>
+    <text x="932" y="369" text-anchor="end" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="600" fill="#1a7f37">9%</text>
+    <rect x="532" y="380" width="400" height="8" rx="4" fill="#e6ebf1"/>
+    <rect x="532" y="380" width="38" height="8" rx="4" fill="#2da44e"/>
+    <text x="532" y="405" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#6e7781">Zero extra turns needed · prompt cache untouched</text>
+  </g>
+  <rect x="516" y="12" width="432" height="406" rx="12" fill="none" stroke="#4ac26b66" stroke-width="1.2"/>
+</svg>
