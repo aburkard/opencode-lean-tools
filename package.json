@@ -1,7 +1,7 @@
 {
   "name": "opencode-lean-tools",
   "version": "0.1.0",
-  "description": "Cache-safe, execution-time tool output compaction and progressive disclosure for OpenCode V2 (shell, execute, websearch, webfetch, adaptive grep, and inspect_output).",
+  "description": "Keep huge shell logs, web pages, grep dumps, and JSON blobs out of your OpenCode context window without breaking prompt caching.",
   "type": "module",
   "license": "MIT",
   "author": "Andrew Burkard",

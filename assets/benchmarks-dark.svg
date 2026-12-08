@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="830" height="332" viewBox="0 0 830 332" role="img" aria-label="8-task live A/B benchmark across Gemini 4 Neon, GPT-6.2 Sol, and Claude Sonnet 5.5 showing 88 to 92 percent less tool output entering context and 7 to 18 percent cost or token savings">
+  <defs>
+    <clipPath id="bm-clip">
+      <rect x="2" y="2" width="826" height="328" rx="12"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#bm-clip)">
+    <rect x="2" y="2" width="826" height="328" rx="12" fill="#161b22"/>
+    <rect x="2" y="2" width="826" height="46" fill="#1c2128"/>
+    <line x1="2" y1="48" x2="828" y2="48" stroke="#2b313a" stroke-width="1"/>
+
+    <text x="22" y="30" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600" fill="#f0f6fc">Tool output entering context across 8 tasks</text>
+
+    <!-- Legend aligned flush with 22px right margin -->
+    <rect x="524" y="19" width="12" height="12" rx="3" fill="#f85149" opacity="0.82"/>
+    <text x="542" y="29" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#8b949e">Default OpenCode</text>
+    <rect x="668" y="19" width="12" height="12" rx="3" fill="#3fb950"/>
+    <text x="686" y="29" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#8b949e">opencode-lean-tools</text>
+
+  
+  <text x="22" y="90" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600" fill="#f0f6fc">Gemini 4 Neon</text>
+  <text x="22" y="109" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.2" fill="#8b949e">8/8 passed (base 7/8)</text>
+
+  <rect x="204" y="78" width="285" height="15" rx="4" fill="#f85149" opacity="0.82"/>
+  <text x="497" y="89.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#8b949e">304 KB</text>
+
+  <rect x="204" y="99" width="31" height="15" rx="4" fill="#3fb950"/>
+  <text x="243" y="110.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#56d364">33 KB</text>
+  <rect x="289" y="97.5" width="44" height="18" rx="9" fill="rgba(46, 160, 67, 0.16)" stroke="rgba(63, 185, 80, 0.48)" stroke-width="1"/>
+  <text x="311" y="110" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#56d364">-89%</text>
+
+  <text x="808" y="90" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#56d364">-18% API cost</text>
+  <text x="808" y="109" text-anchor="end" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#8b949e">$1.43 &#x2192; $1.17 &#xB7; +1 step</text>
+  <line x1="20" y1="136" x2="810" y2="136" stroke="#2b313a" stroke-width="1"/>
+  <text x="22" y="164" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600" fill="#f0f6fc">GPT-6.2 Sol</text>
+  <text x="22" y="183" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.2" fill="#8b949e">8/8 passed &#xB7; 99% cache hit</text>
+
+  <rect x="204" y="152" width="298" height="15" rx="4" fill="#f85149" opacity="0.82"/>
+  <text x="510" y="163.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#8b949e">318 KB</text>
+
+  <rect x="204" y="173" width="35" height="15" rx="4" fill="#3fb950"/>
+  <text x="247" y="184.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#56d364">38 KB</text>
+  <rect x="293" y="171.5" width="44" height="18" rx="9" fill="rgba(46, 160, 67, 0.16)" stroke="rgba(63, 185, 80, 0.48)" stroke-width="1"/>
+  <text x="315" y="184" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#56d364">-88%</text>
+
+  <text x="808" y="164" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#56d364">-15% API cost</text>
+  <text x="808" y="183" text-anchor="end" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#8b949e">$1.03 &#x2192; $0.88 &#xB7; +3 steps</text>
+  <line x1="20" y1="210" x2="810" y2="210" stroke="#2b313a" stroke-width="1"/>
+  <text x="22" y="238" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600" fill="#f0f6fc">Claude Sonnet 5.5</text>
+  <text x="22" y="257" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.2" fill="#8b949e">8/8 passed &#xB7; 100% cache hit</text>
+
+  <rect x="204" y="226" width="247" height="15" rx="4" fill="#f85149" opacity="0.82"/>
+  <text x="459" y="237.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#8b949e">263 KB</text>
+
+  <rect x="204" y="247" width="21" height="15" rx="4" fill="#3fb950"/>
+  <text x="233" y="258.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#56d364">22 KB</text>
+  <rect x="279" y="245.5" width="44" height="18" rx="9" fill="rgba(46, 160, 67, 0.16)" stroke="rgba(63, 185, 80, 0.48)" stroke-width="1"/>
+  <text x="301" y="258" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#56d364">-92%</text>
+
+  <text x="808" y="238" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#56d364">-7% cache reads*</text>
+  <text x="808" y="257" text-anchor="end" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#8b949e">1.30M &#x2192; 1.22M &#xB7; +1 step</text>
+
+    <!-- Footer strip -->
+    <rect x="2" y="286" width="826" height="44" fill="#1c2128"/>
+    <line x1="2" y1="286" x2="828" y2="286" stroke="#2b313a" stroke-width="1"/>
+    <text x="22" y="312" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#8b949e">Small bug-fix regression check: <tspan font-weight="600" fill="#f0f6fc">0 extra steps, &lt;0.3&#xA2;</tspan></text>
+    <text x="808" y="312" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#8b949e">4,306 real calls replayed: <tspan font-weight="600" fill="#f0f6fc">0 errors, &lt;1 ms p99</tspan></text>
+  </g>
+  <rect x="2" y="2" width="826" height="328" rx="12" fill="none" stroke="#30363d" stroke-width="1.2"/>
+</svg>

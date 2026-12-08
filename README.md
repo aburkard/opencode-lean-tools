@@ -1,10 +1,10 @@
 # opencode-lean-tools
 
-[![npm version](https://img.shields.io/npm/v/opencode-lean-tools?style=flat-square&color=2da44e)](https://www.npmjs.com/package/opencode-lean-tools)
+[![npm](https://img.shields.io/npm/v/opencode-lean-tools?style=flat-square&color=2da44e)](https://www.npmjs.com/package/opencode-lean-tools)
 [![CI](https://img.shields.io/github/actions/workflow/status/aburkard/opencode-lean-tools/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/aburkard/opencode-lean-tools/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
+[![MIT License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 
-Keep giant shell logs, web pages, grep dumps, and JSON blobs out of your [OpenCode V2](https://opencode.ai/docs/) context window — without breaking prompt caching.
+Keep huge shell logs, web pages, grep dumps, and JSON blobs out of your [OpenCode](https://opencode.ai/docs/) context window without breaking prompt caching.
 
 ```bash
 opencode plugin add opencode-lean-tools
@@ -13,59 +13,71 @@ opencode plugin add opencode-lean-tools
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/aburkard/opencode-lean-tools/main/assets/before-after-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/aburkard/opencode-lean-tools/main/assets/before-after-light.svg" />
-  <img alt="Before and after comparison showing opencode-lean-tools reducing a 42 KB pytest log to 3.9 KB while preserving tracebacks and saving the full log to disk" src="https://raw.githubusercontent.com/aburkard/opencode-lean-tools/main/assets/before-after-light.svg" width="100%" />
+  <img alt="Before and after comparison showing opencode-lean-tools reducing a 42 KB pytest log to 3.9 KB while keeping error tracebacks and saving the full log to disk" src="https://raw.githubusercontent.com/aburkard/opencode-lean-tools/main/assets/before-after-light.svg" width="100%" />
 </picture>
 
 ## Why
 
-A noisy test run, a 60 KB docs page, or a broad `grep` doesn't just cost tokens once — it sits in your chat and gets re-read on every turn after it.
+When an agent runs a noisy test suite, fetches a 60 KB docs page, or runs a broad `grep`, OpenCode drops the full output into your conversation. You don't pay for those tokens once. They sit in the transcript and get re-read on every turn after it.
 
-This plugin brings **Claude Code's** tool-output habits to OpenCode across every model you use. Rather than rewriting old messages after the fact (which invalidates prompt caches and forces `claude-agent` to fork its session), `opencode-lean-tools` catches oversized outputs on the way in: small results pass through untouched, large ones are saved to disk with a smart preview, and an `inspect_output` tool lets the agent fetch exact lines, matches, or JSON fields only when it needs them.
+This plugin is inspired by how Claude Code designs its built-in tools to prevent that bloat: summarizing fetched web pages with a smaller model, defaulting grep to file lists, and spilling huge command output to disk. Other OpenCode plugins try to trim old messages after the fact, which busts prompt caches and forces `claude-agent` to fork its session. `opencode-lean-tools` fixes outputs before they enter history, so your prompt cache stays intact across every model you use: small results pass through untouched, large ones save to disk with a short preview, and an `inspect_output` tool lets the agent look up anything that was cut.
 
-## What it changes
+## What changes per tool
 
-| Tool | Normal outputs | Large outputs |
-| --- | --- | --- |
-| `webfetch` | Returned as-is (`<= 8 KB`) | Saved to disk; a fast, cheap model from your connected providers (Flash-Lite, GPT Luna, Haiku, etc.) answers the agent's `question` directly |
-| `shell` & `execute` | Returned as-is (`<= 12 KB`) | Saved to disk with a tailored preview: head + tail + middle error/traceback lines for logs, an omitted-file list for `git diff`, or keys/array lengths for JSON |
-| `grep` | Full matching lines (`<= 20` hits, `<= 4 KB`) | Collapsed to matching files with hit counts (full results saved to disk); long lines trimmed around the match |
-| `websearch` | Returned as-is (`<= 6 KB`) | Every title, URL, and key excerpt kept under 6 KB; full snippets saved to disk |
-| `inspect_output` | — | Searches saved spill files by regex, slices line ranges, queries JSON (`items[0..10].{id,title}`), or answers a targeted question — confined to OpenCode's spill directories |
+- **`webfetch`:** Pages up to 8 KB return as-is. Larger pages save to disk, and a fast model from your connected providers (Flash-Lite, GPT Luna, Haiku, etc.) answers the agent's `question` directly.
+- **`shell` and `execute`:** Outputs up to 12 KB pass through untouched. Larger outputs spill to disk with a preview built for the format: head, tail, and middle error lines for logs; an omitted-file list for `git diff`; or keys and array lengths for JSON.
+- **`grep`:** Narrow searches (up to 20 matches / 4 KB) return matching lines directly. Broad searches collapse to matching files with hit counts and save the full output to disk. Long or minified lines trim around the match.
+- **`websearch`:** Keeps every title, URL, and key excerpt under 6 KB, saving full snippets to disk.
+- **`inspect_output`:** Read-only lookup tool restricted to OpenCode's saved output directory. Supports regex search with context, line ranges, JSON path queries, and quick Q&A over a file.
+- **`read`:** Left alone by default so normal code reading doesn't take extra turns.
 
-File reads (`read`) are left alone by default, and compaction never returns an output larger than the original.
+### Example: drilling into a large JSON response
 
-### Progressive disclosure on large JSON
-
-When a Code Mode `execute` call or API command returns a huge JSON payload, the agent gets the structure first and pulls only the record it needs:
+When a Code Mode `execute` call or shell command returns a big JSON payload, the agent sees the structure first and pulls only the record it needs:
 
 ```diff
-@@ execute: API payload (35.2 KB, 120 items) -> 0.8 KB (-98%) @@
-- {"total":120,"items":[{"idx":0,"name":"service-0","notes":"..."}, ... 35 KB raw JSON ...]}
-+ [execute JSON output condensed: 35.2 KB -> saved to .../lean_execute_d4e5.json]
-+ Shape: { "total": 120, "items": Array(120) [{ "idx": 0, "name": "service-0", "region": "us", "secretCode": "STD-1000", "notes": string(220c) }, ...] }
+@@ execute: 35.2 KB JSON (120 items) -> 0.8 KB in context (-98%) @@
+- {"total":120,"items":[{"idx":0,"name":"service-0","region":"us",
+-   "notes":"...220 chars..."}, ... 119 more objects (35.2 KB) ...]}
++ [JSON condensed: 35.2 KB -> .../tool-output/lean_execute_d4e5.json]
++ {
++   "total": 120,
++   "items": Array(120) [
++     { "idx": 0, "name": "service-0", "region": "us",
++       "secretCode": "STD-1000", "notes": string(220c) },
++     ... (119 more)
++   ]
++ }
 ```
 
-```text
-# Follow-up when the agent actually needs item #73:
-inspect_output(path=".../lean_execute_d4e5.json", jsonPath="items[73].{secretCode,region}")
-→ { "secretCode": "ORBIT-9482", "region": "eu" }  (50 bytes)
+```js
+// When the agent actually needs item #73:
+inspect_output({
+  path: ".../tool-output/lean_execute_d4e5.json",
+  jsonPath: "items[73].{secretCode,region}"
+})
+// => { "secretCode": "ORBIT-9482", "region": "eu" }  (50 bytes)
 ```
 
 ## Benchmarks
 
-Shrinking outputs occasionally costs an extra `inspect_output` turn when a needed detail was trimmed out. To test whether that tradeoff pays off, we ran 8 end-to-end tasks with the plugin off vs. on across three providers: a small bug fix (regression check), a failing 42 KB `pytest` traceback, an 8-file `git diff`, a trace ID buried in a 45 KB log, broad + literal `grep`, a 38 KB JSON payload, a 70 KB docs fetch, and live web search.
+Trimming outputs has one real tradeoff: if a needed detail was cut, the model spends an extra step calling `inspect_output`. To measure whether that trade pays off, we ran 8 tasks with the plugin off vs. on across three models: a tiny bug fix (regression check), a failing 42 KB `pytest` run, an 8-file `git diff`, a trace ID buried in a 45 KB log, broad and literal `grep`, a 38 KB JSON dump, a 70 KB docs page, and live web search.
 
-| Model | Passed | Tool output | Cost / reads | Extra steps (8 tasks) | Prompt cache |
-| --- | --- | --- | --- | --- | --- |
-| Gemini 4 Neon (`medium`) | 8/8 *(base 7/8)* | **-89%** | **-18%** cost | +1 | Preserved |
-| GPT-6.2 Sol (`medium`) | 8/8 *(base 8/8)* | **-88%** | **-15%** cost | +3 | 99% hit |
-| Claude Sonnet 5.5 (`claude-agent`) | 8/8 *(base 8/8)* | **-92%** | **-7%** cache reads | +1 | 100% hit |
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/aburkard/opencode-lean-tools/main/assets/benchmarks-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/aburkard/opencode-lean-tools/main/assets/benchmarks-light.svg" />
+  <img alt="8-task live A/B benchmark across Gemini 4 Neon, GPT-6.2 Sol, and Claude Sonnet 5.5 showing 88 to 92 percent less tool output entering context and 7 to 18 percent cost or token savings" src="https://raw.githubusercontent.com/aburkard/opencode-lean-tools/main/assets/benchmarks-light.svg" width="100%" />
+</picture>
 
-On the small bug-fix task, the plugin added zero extra steps and under 0.3¢. Because these benchmarks are only 1–2 turns long, savings grow much further in real 20–50 turn sessions where a 50 KB dump would otherwise be re-read dozens of times. Replaying 4,300+ real tool calls from past OpenCode sessions produced zero errors at under 1 ms per call.
+<sub>*`claude-agent` runs on subscription billing, so savings are measured in cached tokens read rather than API dollars.</sub>
+
+Even in short test sessions, keeping large outputs out of context cut total cost by 15–18% while adding only 1–3 steps across all 8 tasks combined. In longer 20–50 turn coding sessions, the savings compound because a 50 KB dump isn't re-read dozens of times.
 
 ## Configuration
 
-Works with no config. To override defaults, pass options in `opencode.jsonc`:
+No config is needed. The plugin automatically picks a fast, cheap model from your connected providers for `webfetch` summaries.
+
+To pin a specific summary model, adjust size limits, or disable logging, add options in `opencode.jsonc`:
 
 ```jsonc
 {
@@ -74,17 +86,16 @@ Works with no config. To override defaults, pass options in `opencode.jsonc`:
     {
       "package": "opencode-lean-tools",
       "options": {
-        "shellMaxBytes": 12288,
-        "webfetchRawMaxBytes": 8192,
         "extractorModel": "google/gemini-3.5-flash-lite",
-        "logPath": "~/.local/share/opencode/log/lean-tools.jsonl"
+        "shellMaxBytes": 16384,
+        "logPath": false
       }
     }
   ]
 }
 ```
 
-Compactions and follow-up reads are logged to `~/.local/share/opencode/log/lean-tools.jsonl` (`"logPath": false` disables it).
+By default, compactions and follow-up reads log to `~/.local/share/opencode/log/lean-tools.jsonl` so you can check your own savings over time.
 
 <details>
 <summary>All options</summary>
