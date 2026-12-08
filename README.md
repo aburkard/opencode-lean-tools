@@ -79,7 +79,7 @@ Even in short test sessions, keeping large outputs out of context cut total API 
 
 No config is needed. The plugin automatically picks a fast, cheap model from your connected providers for `webfetch` summaries.
 
-To pin a specific summary model, adjust size limits, or disable logging, add options in `opencode.jsonc`:
+To pin a specific summary model, adjust size limits, or enable local savings logging, add options in `opencode.jsonc`:
 
 ```jsonc
 {
@@ -90,14 +90,14 @@ To pin a specific summary model, adjust size limits, or disable logging, add opt
       "options": {
         "extractorModel": "google/gemini-3.5-flash-lite",
         "shellMaxBytes": 16384,
-        "logPath": false
+        "logPath": true
       }
     }
   ]
 }
 ```
 
-By default, compactions and follow-ups log to `~/.local/share/opencode/log/lean-tools.jsonl`.
+Logging is off by default (`"logPath": false`). Setting `"logPath": true` writes compact JSONL stats to `~/.local/share/opencode/log/lean-tools.jsonl` (rotated at 5 MiB).
 
 <details>
 <summary>All options</summary>
@@ -122,7 +122,7 @@ By default, compactions and follow-ups log to `~/.local/share/opencode/log/lean-
 | `spillRetentionDays` | `7` | Delete saved outputs older than N days on startup |
 | `maxInspectFileBytes` | `16777216` | Stream files above 16 MiB in chunks instead of loading into memory |
 | `tuneDescriptions` | `true` | Append concise filtering guidance to the `shell` tool description |
-| `logPath` | `~/.local/share/opencode/log/lean-tools.jsonl` | Telemetry log path (`false` to disable; rotates at 5 MiB) |
+| `logPath` | `false` | Opt-in local JSONL log (`true` for `~/.local/share/opencode/log/lean-tools.jsonl`, or a custom path; rotates at 5 MiB) |
 
 </details>
 

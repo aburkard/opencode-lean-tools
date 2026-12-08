@@ -21,6 +21,7 @@ import leanToolsPlugin, {
   isAllowedSpillPath,
   queryJsonPath,
   readBoundedFileHeadTail,
+  resolveOptions,
   searchSpillContent,
   selectExtractorModels,
   sliceSpillContent,
@@ -222,6 +223,12 @@ describe("lean-tools pure formatters", () => {
     const sliced = sliceSpillContent(bigLines, { offset: 1, limit: 100, maxBytes: 2_000 });
     assert.ok(sliced.includes("stopped at"));
     assert.ok(sliced.includes("use pattern/question"));
+
+    // Local telemetry log is opt-in (false by default; true uses default path)
+    assert.equal(resolveOptions().logPath, false);
+    assert.equal(resolveOptions({ logPath: false }).logPath, false);
+    assert.ok(String(resolveOptions({ logPath: true }).logPath).endsWith("lean-tools.jsonl"));
+    assert.equal(resolveOptions({ logPath: "/tmp/custom.jsonl" }).logPath, "/tmp/custom.jsonl");
   });
 
   it("builds head + middle error highlights + tail spill previews for text logs", () => {

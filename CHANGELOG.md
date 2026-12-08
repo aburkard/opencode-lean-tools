@@ -2,7 +2,7 @@
 
 All notable changes to `opencode-lean-tools` are documented in this file.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-08
 
 ### Added
 
@@ -14,6 +14,10 @@ All notable changes to `opencode-lean-tools` are documented in this file.
 - Consecutive duplicate-line collapsing (`collapseRepeatedLogLines`) for repetitive non-JSON shell noise (6+ identical lines)
 - Exhaustiveness indicators on omitted diff file lists and error extracts so agents avoid redundant verification turns
 - Multi-hit pattern search on minified single-line files (`> 2 KB/line`), richer slice byte-cap hints, expanded Go/Jest/Kubernetes/SQL error patterns, and rank-weighted `websearch` compaction (default 8 KB)
+
+### Changed
+
+- Local JSONL logging (`logPath`) is now **off by default** (`false`); opt in with `"logPath": true` (writes to `~/.local/share/opencode/log/lean-tools.jsonl`, rotating at 5 MiB) or a custom path.
 
 ## [0.1.0] - 2026-12-08
 

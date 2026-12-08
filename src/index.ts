@@ -60,7 +60,8 @@ export interface LeanToolsOptions {
   /** Opt-in default line cap for `read` when model omits `limit` (0 = disabled, default 0). */
   readDefaultLimit?: number;
   tuneDescriptions?: boolean;
-  logPath?: string | false;
+  /** Opt-in local JSONL telemetry log (`false` = off by default, `true` = ~/.local/share/opencode/log/lean-tools.jsonl, or a custom path). */
+  logPath?: string | boolean;
   maxLogBytes?: number;
 }
 
@@ -349,7 +350,11 @@ export function resolveOptions(raw?: LeanToolsOptions): ResolvedOptions {
     readDefaultLimit: o.readDefaultLimit ?? 0,
     tuneDescriptions: o.tuneDescriptions !== false,
     logPath:
-      o.logPath === false ? false : expandHome(o.logPath ?? DEFAULT_LOG_PATH),
+      o.logPath === true
+        ? DEFAULT_LOG_PATH
+        : typeof o.logPath === "string" && o.logPath.trim().length > 0
+          ? expandHome(o.logPath)
+          : false,
     maxLogBytes: o.maxLogBytes ?? 5 * 1024 * 1024,
   };
 }
