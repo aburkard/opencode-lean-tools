@@ -11,16 +11,18 @@ opencode plugin add opencode-lean-tools
 ```
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/aburkard/opencode-lean-tools/main/assets/before-after-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/aburkard/opencode-lean-tools/main/assets/before-after-light.svg" />
-  <img alt="Before and after comparison showing opencode-lean-tools reducing a 42 KB pytest log to 3.9 KB while keeping error tracebacks and saving the full log to disk" src="https://raw.githubusercontent.com/aburkard/opencode-lean-tools/main/assets/before-after-light.svg" width="100%" />
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/aburkard/opencode-lean-tools/main/assets/before-after-dark.svg?v=2" />
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/aburkard/opencode-lean-tools/main/assets/before-after-light.svg?v=2" />
+  <img alt="Before and after comparison showing opencode-lean-tools reducing a 42 KB pytest log to 3.9 KB while keeping error tracebacks and saving the full log to disk" src="https://raw.githubusercontent.com/aburkard/opencode-lean-tools/main/assets/before-after-light.svg?v=2" width="100%" />
 </picture>
 
 ## Why
 
-When an agent runs a noisy test suite, fetches a 60 KB docs page, or runs a broad `grep`, OpenCode drops the full output into your conversation. You don't pay for those tokens once. They sit in the transcript and get re-read on every turn after it.
+When an agent runs a noisy test suite, fetches a 60 KB docs page, or runs a broad `grep`, OpenCode pastes the entire output into your chat. You don't pay for those tokens once. They stay in the conversation and get re-read on every turn after it.
 
-This plugin is inspired by how Claude Code designs its built-in tools to prevent that bloat: summarizing fetched web pages with a smaller model, defaulting grep to file lists, and spilling huge command output to disk. Other OpenCode plugins try to trim old messages after the fact, which busts prompt caches and forces `claude-agent` to fork its session. `opencode-lean-tools` fixes outputs before they enter history, so your prompt cache stays intact across every model you use: small results pass through untouched, large ones save to disk with a short preview, and an `inspect_output` tool lets the agent look up anything that was cut.
+Claude Code avoids this at the tool layer: web fetches summarize long pages with a smaller model, grep defaults to file lists, and big command outputs spill to disk. `opencode-lean-tools` brings those same habits to OpenCode for every model you use.
+
+Unlike plugins that rewrite old messages after the fact (which breaks prompt caching and forces `claude-agent` to fork its session), this plugin shapes each output once before it enters history. Small outputs pass through untouched, oversized ones save to disk with a short preview, and an `inspect_output` tool lets the model look up anything that was cut.
 
 ## What changes per tool
 
@@ -61,12 +63,12 @@ inspect_output({
 
 ## Benchmarks
 
-Trimming outputs has one real tradeoff: if a needed detail was cut, the model spends an extra step calling `inspect_output`. To measure whether that trade pays off, we ran 8 tasks with the plugin off vs. on across three models: a tiny bug fix (regression check), a failing 42 KB `pytest` run, an 8-file `git diff`, a trace ID buried in a 45 KB log, broad and literal `grep`, a 38 KB JSON dump, a 70 KB docs page, and live web search.
+Trimming outputs has one tradeoff: if a detail was cut, the model spends an extra step calling `inspect_output`. To test whether that pays off, we ran 8 tasks off vs. on across three models: a small bug fix (regression check), a 42 KB failing test run, a multi-file `git diff`, a buried log ID, broad `grep`, a 38 KB JSON dump, a 70 KB docs page, and web search.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/aburkard/opencode-lean-tools/main/assets/benchmarks-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/aburkard/opencode-lean-tools/main/assets/benchmarks-light.svg" />
-  <img alt="8-task live A/B benchmark across Gemini 4 Neon, GPT-6.2 Sol, and Claude Sonnet 5.5 showing 88 to 92 percent less tool output entering context and 7 to 18 percent cost or token savings" src="https://raw.githubusercontent.com/aburkard/opencode-lean-tools/main/assets/benchmarks-light.svg" width="100%" />
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/aburkard/opencode-lean-tools/main/assets/benchmarks-dark.svg?v=2" />
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/aburkard/opencode-lean-tools/main/assets/benchmarks-light.svg?v=2" />
+  <img alt="8-task live A/B benchmark across Gemini 4 Neon, GPT-6.2 Sol, and Claude Sonnet 5.5 showing 88 to 92 percent less tool output entering context and 7 to 18 percent cost or token savings" src="https://raw.githubusercontent.com/aburkard/opencode-lean-tools/main/assets/benchmarks-light.svg?v=2" width="100%" />
 </picture>
 
 <sub>*`claude-agent` runs on subscription billing, so savings are measured in cached tokens read rather than API dollars.</sub>
@@ -95,7 +97,7 @@ To pin a specific summary model, adjust size limits, or disable logging, add opt
 }
 ```
 
-By default, compactions and follow-up reads log to `~/.local/share/opencode/log/lean-tools.jsonl` so you can check your own savings over time.
+By default, compactions and follow-ups log to `~/.local/share/opencode/log/lean-tools.jsonl`.
 
 <details>
 <summary>All options</summary>
@@ -124,7 +126,7 @@ By default, compactions and follow-up reads log to `~/.local/share/opencode/log/
 
 ## Development
 
-Zero runtime dependencies; requires Node 22.6+.
+Zero runtime dependencies. Requires Node 22.6+.
 
 ```bash
 git clone https://github.com/aburkard/opencode-lean-tools
