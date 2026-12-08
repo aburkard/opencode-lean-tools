@@ -10,9 +10,9 @@ opencode plugin add opencode-lean-tools
 
 When a coding agent runs a noisy test suite, fetches a 60 KB docs page, or runs a broad `grep`, OpenCode pastes tens of kilobytes straight into the conversation. That dump doesn't just cost tokens once: it stays in the chat and gets re-read on every turn after it, eating through API spend, subscription limits, and context quality.
 
-Other context-pruning plugins try to fix this after the fact by rewriting or trimming earlier messages. The catch is that editing past messages breaks prompt caches (and forces `claude-agent` to fork its underlying Claude session).
+This plugin is inspired by how **Claude Code** designs its built-in tools to prevent that bloat — summarizing fetched web pages with a fast, cheap model instead of dumping raw Markdown, returning file lists instead of massive grep outputs, and saving oversized command output to disk with a short preview. `opencode-lean-tools` brings those same ideas to OpenCode so they work across every model and provider you use.
 
-`opencode-lean-tools` solves this before the output ever enters the conversation. Normal, small outputs pass straight through. Oversized outputs get saved to disk, the model sees a compact preview or focused answer instead, and a small `inspect_output` tool lets it pull the exact lines, regex matches, or JSON fields it needs on demand.
+Other context-pruning plugins try to shrink context after the fact by rewriting or trimming earlier messages, which breaks prompt caches (and forces `claude-agent` to fork its underlying Claude session). `opencode-lean-tools` shapes outputs once before they ever enter conversation history: normal small outputs pass straight through, oversized ones get saved to disk with a compact preview or answer, and `inspect_output` lets the agent pull exact lines, regex matches, or JSON fields on demand.
 
 ## What it changes
 
@@ -36,7 +36,7 @@ To measure whether that tradeoff actually pays off, we ran 8 realistic tasks end
 | Model | Tasks passed | Tool output in context | Cost / token impact | Extra steps (across all 8 tasks) | Prompt cache |
 | --- | --- | --- | --- | --- | --- |
 | Gemini 4 Neon (`medium`) | 8/8 *(baseline 7/8)* | **-89%** | **-18%** API cost | +1 step | Preserved |
-| GPT-6.2 Sol via Azure (`medium`) | 8/8 *(baseline 8/8)* | **-88%** | **-15%** API cost | +3 steps | 99% hit rate |
+| GPT-6.2 Sol (`medium`) | 8/8 *(baseline 8/8)* | **-88%** | **-15%** API cost | +3 steps | 99% hit rate |
 | Claude Sonnet 5.5 (`claude-agent`) | 8/8 *(baseline 8/8)* | **-92%** | **-7%** cached reads | +1 step | 100% hit rate |
 
 What the numbers mean in practice:
