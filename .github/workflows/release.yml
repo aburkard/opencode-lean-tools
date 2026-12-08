@@ -24,12 +24,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          registry-url: https://registry.npmjs.org
       - name: Run tests
         run: npm test
       - name: Type-check (strict)
         run: |
           npm install --no-save typescript @types/node
           npm run typecheck
+          rm -rf node_modules package-lock.json
       - name: Publish via npm Trusted Publishing (OIDC)
-        run: npm publish --provenance --access public
+        run: |
+          npm --version
+          npm publish --provenance --access public
