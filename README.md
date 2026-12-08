@@ -10,16 +10,16 @@ Post-hoc context pruning plugins rewrite earlier messages in the transcript, whi
 
 ## Install
 
+### Via OpenCode CLI (npm)
+
+```bash
+opencode plugin add opencode-lean-tools
+```
+
 ### Via OpenCode CLI (GitHub)
 
 ```bash
 opencode plugin add github:aburkard/opencode-lean-tools
-```
-
-### Via OpenCode CLI (npm, once published)
-
-```bash
-opencode plugin add opencode-lean-tools
 ```
 
 ### In `opencode.jsonc` (with optional settings)
@@ -29,7 +29,7 @@ opencode plugin add opencode-lean-tools
   "$schema": "https://opencode.ai/config.json",
   "plugins": [
     {
-      "package": "github:aburkard/opencode-lean-tools",
+      "package": "opencode-lean-tools",
       "options": {
         "shellMaxBytes": 12288,
         "executeMaxBytes": 12288,

@@ -1,6 +1,8 @@
 name: Publish to npm
 
 on:
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       tag:
@@ -29,7 +31,5 @@ jobs:
         run: |
           npm install --no-save typescript @types/node
           npm run typecheck
-      - name: Publish package
+      - name: Publish via npm Trusted Publishing (OIDC)
         run: npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
